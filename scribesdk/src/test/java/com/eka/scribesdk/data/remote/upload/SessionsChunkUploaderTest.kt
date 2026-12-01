@@ -245,5 +245,6 @@ internal class SessionsChunkUploaderTest {
         override suspend fun getSession(sessionId: String) = error("not used")
         override suspend fun publishDocument(sessionId: String, documentId: String, request: JsonObject) =
             error("not used")
+        override suspend fun getVaultUploadForm(sessionId: String, documentId: String) = error("not used")
     }
 }

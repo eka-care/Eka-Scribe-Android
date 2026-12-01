@@ -342,8 +342,13 @@ internal class ScribeRepository(
 
     // ---- Publish (Sessions API only) ----
 
-    suspend fun publishNote(sessionId: String, documentId: String): Result<PublishStatus> =
-        withDocumentWriter(sessionId) { it.publish(sessionId, documentId) }
+    suspend fun publishNote(
+        sessionId: String,
+        documentId: String,
+        sectionsJson: String,
+        pdf: ByteArray
+    ): Result<PublishStatus> =
+        withDocumentWriter(sessionId) { it.publish(sessionId, documentId, sectionsJson, pdf) }
 
     suspend fun getPublishStatus(sessionId: String, documentId: String): Result<PublishStatus> =
         withDocumentWriter(sessionId) { it.publishStatus(documentId) }

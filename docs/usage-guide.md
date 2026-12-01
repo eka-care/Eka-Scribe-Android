@@ -1001,23 +1001,50 @@ Saves the session's `context` document (created on first save; each call replace
 
 **Publishing a note to the EMR** (Sessions API sessions):
 
+Publishing works like the web app's "Review & publish". The app passes two things:
+
+- `sectionsJson`: the doctor's final note as a JSON array of sections, in the web's shape
+  (`key`, `display_name`, `kind`, `payload`, `order`, `status`, `edited_by_user`). The backend
+  requires it. Build it from the note's TipTap document with the web's `tiptapToSections`.
+- `pdf`: the page the doctor reviewed, as PDF bytes. It is uploaded to the vault as the note's copy.
+
 ```kotlin
 lifecycleScope.launch {
     // documentId = the note's SessionData.documentId
-    EkaScribe.publishNote(sessionId, documentId).onSuccess { status ->
-        when (status.state) {
-            PublishState.PUBLISHED -> showPublished(status.updatedAtMs)   // "Last done" time
-            PublishState.IN_PROGRESS -> showPublishing()                  // refresh later with getPublishStatus
-            PublishState.FAILED, PublishState.NOT_PUBLISHED -> showPublishButton()
+    EkaScribe.publishNote(sessionId, documentId, sectionsJson, pdfBytes)
+        .onSuccess { status ->
+            when (status.state) {
+                PublishState.PUBLISHED -> showPublished(status.updatedAtMs)   // "Last done" time
+                PublishState.IN_PROGRESS -> showPublishing()                  // refresh later with getPublishStatus
+                PublishState.FAILED, PublishState.NOT_PUBLISHED -> showPublishButton()
+            }
         }
-    }
+        .onFailure { error ->
+            when ((error as? PublishException)?.reason) {
+                PublishFailureReason.NO_SECTIONS -> showError("There is nothing to publish yet.")
+                PublishFailureReason.PDF_GENERATION_FAILED -> showError("The PDF copy couldn't be created.")
+                PublishFailureReason.PUBLISH_REJECTED -> showError("The server couldn't save this document.")
+                PublishFailureReason.PDF_UPLOAD_REJECTED -> showError("The PDF copy failed to upload.")
+                PublishFailureReason.NETWORK_ERROR, null -> showError("Couldn't reach the server.")
+            }
+        }
 
     // When opening a note: current state and "Last done" time
     val status = EkaScribe.getPublishStatus(sessionId, documentId).getOrNull()
 }
 ```
 
-Call: `POST voice/api/v1/sessions/{sessionId}/documents/{documentId}/publish`. State comes from the document's `publish.emr_webhook` (`status`, `updated_at`). Saving an edit with `updateSessionResult` unpublishes the note, as on web, so it shows Publish again.
+What the SDK does, in parallel (same as the web):
+
+1. `POST voice/api/v1/sessions/{sessionId}/documents/{documentId}/publish` with `{"sections": [...]}`.
+   `payload.ai_suggestions` is removed from each section first.
+2. `GET voice/api/v1/sessions/{sessionId}/documents/{documentId}/vault-upload` for a signed S3
+   form, then a multipart POST of the form fields plus the PDF as `file`. An expired form (403)
+   is fetched again once.
+
+If either step fails, `publishNote` fails with a `PublishException` naming the step. State comes
+from the document's `publish.emr_webhook` (`status`, `updated_at`). Saving an edit with
+`updateSessionResult` unpublishes the note, as on web, so it shows Publish again.
 
 **Adding a patient after recording started** (e.g. the doctor started without one):
 

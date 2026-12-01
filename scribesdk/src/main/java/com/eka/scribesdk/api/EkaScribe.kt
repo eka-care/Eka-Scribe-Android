@@ -788,17 +788,29 @@ object EkaScribe {
     // ---- Publish ----
 
     /**
-     * Publishes a note to the EMR (the Publish button). [documentId] is the note's
-     * [SessionData.documentId]. Same as publishDocument in the web SDK.
+     * Publishes a note to the EMR (the Publish button), the same way the web app does.
+     * [documentId] is the note's [SessionData.documentId].
      *
-     * Returns the new state: [PublishState.PUBLISHED], or [PublishState.IN_PROGRESS] when the EMR
+     * - [sectionsJson]: the doctor's final note as a JSON array of sections, in the web's AG-UI
+     *   shape (`key`, `display_name`, `kind`, `payload`, `order`, `status`, `edited_by_user`).
+     *   The backend requires it. The web builds it from the editor with `tiptapToSections`.
+     * - [pdf]: the reviewed page as a PDF. It is uploaded to the vault as the note's copy.
+     *
+     * The publish call and the PDF upload run together; if either fails the result is a
+     * [com.eka.scribesdk.api.models.PublishException] whose `reason` names the step. On success it
+     * returns the new state: [PublishState.PUBLISHED], or [PublishState.IN_PROGRESS] when the EMR
      * has not confirmed yet (refresh with [getPublishStatus]). Editing the note afterwards with
      * [updateSessionResult] unpublishes it, so the doctor publishes the edited version again.
      * Sessions API sessions only.
      */
-    suspend fun publishNote(sessionId: String, documentId: String): Result<PublishStatus> =
+    suspend fun publishNote(
+        sessionId: String,
+        documentId: String,
+        sectionsJson: String,
+        pdf: ByteArray
+    ): Result<PublishStatus> =
         withContext(Dispatchers.IO) {
-            requireRepository().publishNote(sessionId, documentId)
+            requireRepository().publishNote(sessionId, documentId, sectionsJson, pdf)
         }
 
     /**

@@ -27,3 +27,28 @@ enum class PublishState {
     /** The EMR rejected or failed to take the note. */
     FAILED
 }
+
+/** Which step of [com.eka.scribesdk.api.EkaScribe.publishNote] failed. Same cases as the web app's publish errors. */
+enum class PublishFailureReason {
+    /** No sections were given, so there is nothing to publish. */
+    NO_SECTIONS,
+
+    /** The PDF copy was empty, so it could not be uploaded. */
+    PDF_GENERATION_FAILED,
+
+    /** The server rejected the note (publish returned an error status). */
+    PUBLISH_REJECTED,
+
+    /** The note was saved, but the PDF copy could not be uploaded to the vault. */
+    PDF_UPLOAD_REJECTED,
+
+    /** The server could not be reached. */
+    NETWORK_ERROR
+}
+
+/** The failure [com.eka.scribesdk.api.EkaScribe.publishNote] returns, with the step that failed. */
+class PublishException(
+    val reason: PublishFailureReason,
+    message: String,
+    cause: Throwable? = null
+) : Exception(message, cause)

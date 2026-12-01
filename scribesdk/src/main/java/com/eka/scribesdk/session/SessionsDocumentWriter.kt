@@ -1,5 +1,7 @@
 package com.eka.scribesdk.session
 
+import com.eka.scribesdk.api.models.PublishException
+import com.eka.scribesdk.api.models.PublishFailureReason
 import com.eka.scribesdk.api.models.PublishState
 import com.eka.scribesdk.api.models.PublishStatus
 import com.eka.scribesdk.api.models.SessionData
@@ -14,17 +16,22 @@ import com.eka.scribesdk.data.remote.models.responses.DocumentEnvelopeResponse
 import com.eka.scribesdk.data.remote.models.responses.readableMessage
 import com.eka.scribesdk.data.remote.services.SessionsApiService
 import com.google.gson.Gson
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.haroldadmin.cnradapter.NetworkResponse
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -46,6 +53,9 @@ import java.util.concurrent.TimeUnit
 internal class SessionsDocumentWriter(
     private val apiService: SessionsApiService,
     private val logger: Logger,
+    /** POSTs the PDF to a signed S3 form; returns the HTTP status (0 if the request failed). Replaceable in tests. */
+    private val postPdf: suspend (url: String, fields: Map<String, String>, pdf: ByteArray) -> Int =
+        { url, fields, pdf -> defaultPostPdf(url, fields, pdf) },
     /** PUTs [body] to a pre-signed URL; returns true on 2xx. Replaceable in tests. */
     private val putContent: suspend (url: String, body: String) -> Boolean = { url, body -> defaultPut(url, body) }
 ) {
@@ -56,6 +66,12 @@ internal class SessionsDocumentWriter(
         private const val STATUS_UNPUBLISHED = "unpublished"
         private val STATUSES_IN_PROGRESS = setOf("in_progress", "in-progress", "pending", "processing", "queued")
         private val STATUSES_FAILED = setOf("failed", "failure", "error")
+
+        private const val PDF_FILE_NAME = "document.pdf"
+        private const val PDF_CONTENT_TYPE = "application/pdf"
+
+        /** S3 answers 403 when the signed upload form has expired; the web fetches a new form once. */
+        private const val VAULT_FORM_EXPIRED = 403
 
         /** Below this a timestamp is in seconds (the web and [unpublish] write seconds). */
         private const val MILLIS_THRESHOLD = 100_000_000_000L
@@ -81,6 +97,46 @@ internal class SessionsDocumentWriter(
             return PublishStatus(state, updatedAt, raw)
         }
 
+        /**
+         * The sections to publish, with `payload.ai_suggestions` removed (as the web does before
+         * publishing). Null when [json] is not a JSON array or holds no sections.
+         */
+        internal fun parseSections(json: String): JsonArray? {
+            val parsed = try {
+                JsonParser.parseString(json)
+            } catch (e: Exception) {
+                return null
+            }
+            if (!parsed.isJsonArray || parsed.asJsonArray.size() == 0) return null
+            val sections = JsonArray()
+            parsed.asJsonArray.forEach { element ->
+                val section = element.deepCopy()
+                if (section.isJsonObject) {
+                    section.asJsonObject.get("payload")
+                        ?.takeIf { it.isJsonObject }?.asJsonObject
+                        ?.remove("ai_suggestions")
+                }
+                sections.add(section)
+            }
+            return sections
+        }
+
+        /** Reads `{"data": {"upload": {"url": ..., "fields": {...}}}}`; null when the URL is missing. */
+        internal fun parseVaultUploadForm(body: JsonObject): VaultUploadForm? {
+            val upload = body.get("data")?.takeIf { it.isJsonObject }?.asJsonObject
+                ?.get("upload")?.takeIf { it.isJsonObject }?.asJsonObject
+                ?: return null
+            val url = upload.get("url")?.takeIf { it.isJsonPrimitive }?.asString
+                ?.takeIf { it.isNotBlank() }
+                ?: return null
+            // Gson keeps the server's field order; S3 needs the signed fields before the file
+            val fields = LinkedHashMap<String, String>()
+            upload.get("fields")?.takeIf { it.isJsonObject }?.asJsonObject?.entrySet()?.forEach { (key, value) ->
+                if (value.isJsonPrimitive) fields[key] = value.asString
+            }
+            return VaultUploadForm(url, fields)
+        }
+
         // Plain client: pre-signed URLs carry their own auth and reject an extra Authorization header
         private val plainClient by lazy {
             OkHttpClient.Builder()
@@ -99,7 +155,27 @@ internal class SessionsDocumentWriter(
                 .build()
             plainClient.newCall(request).execute().use { it.isSuccessful }
         }
+
+        /** Signed fields first, then the PDF as `file`, like the web's vault upload. */
+        private suspend fun defaultPostPdf(url: String, fields: Map<String, String>, pdf: ByteArray): Int =
+            withContext(Dispatchers.IO) {
+                val body = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .apply {
+                        fields.forEach { (key, value) -> addFormDataPart(key, value) }
+                        addFormDataPart("file", PDF_FILE_NAME, pdf.toRequestBody(PDF_CONTENT_TYPE.toMediaType()))
+                    }
+                    .build()
+                try {
+                    plainClient.newCall(Request.Builder().url(url).post(body).build()).execute().use { it.code }
+                } catch (e: IOException) {
+                    0
+                }
+            }
     }
+
+    /** Signed S3 form for a note's PDF copy in the vault. */
+    internal data class VaultUploadForm(val url: String, val fields: Map<String, String>)
 
     private val gson = Gson()
 
@@ -194,29 +270,108 @@ internal class SessionsDocumentWriter(
     }
 
     /**
-     * Publishes the note to the EMR (`POST /sessions/{id}/documents/{doc}/publish`) and returns
-     * the resulting state. If the server accepted the publish but the EMR has not confirmed yet,
-     * the state is [PublishState.IN_PROGRESS]; call [publishStatus] later to refresh it.
+     * Publishes the note to the EMR the way the web app does. Two steps run together:
+     * 1. `POST /sessions/{id}/documents/{doc}/publish` with `{"sections": [...]}`, the doctor's final
+     *    note. The backend requires the sections.
+     * 2. The reviewed [pdf] goes to the vault: `GET .../vault-upload` returns a signed S3 form and
+     *    the PDF is posted to it. An expired form (403) is fetched again once.
+     *
+     * If either step fails, the result is a [PublishException] naming the step. Otherwise it is
+     * the new state; [PublishState.IN_PROGRESS] when the EMR has not confirmed yet (call
+     * [publishStatus] later to refresh it).
      */
-    suspend fun publish(sessionId: String, documentId: String): Result<PublishStatus> {
-        when (val response = apiService.publishDocument(sessionId, documentId, JsonObject())) {
-            is NetworkResponse.Success -> {
-                logger.info(TAG, "Published $documentId (session $sessionId)")
-                val fromResponse = response.body.get("data")
-                    ?.takeIf { it.isJsonObject }?.asJsonObject
-                    ?.get("publish")?.takeIf { it.isJsonObject }?.asJsonObject
-                    ?.let { parsePublishStatus(it) }
-                val status = fromResponse?.takeIf { it.state != PublishState.NOT_PUBLISHED }
-                    ?: publishStatus(documentId).getOrNull()
-                return Result.success(status.afterAcceptedPublish())
+    suspend fun publish(
+        sessionId: String,
+        documentId: String,
+        sectionsJson: String,
+        pdf: ByteArray
+    ): Result<PublishStatus> {
+        val sections = parseSections(sectionsJson)
+            ?: return publishFailure(PublishFailureReason.NO_SECTIONS, "There is nothing to publish yet")
+        if (pdf.isEmpty()) {
+            return publishFailure(PublishFailureReason.PDF_GENERATION_FAILED, "The PDF copy of the note is empty")
+        }
+        val body = JsonObject().apply { add("sections", sections) }
+
+        // The publish call and the PDF upload don't depend on each other, so they run together
+        val (response, pdfUpload) = coroutineScope {
+            val publishCall = async { apiService.publishDocument(sessionId, documentId, body) }
+            val pdfCall = async { uploadPdf(sessionId, documentId, pdf) }
+            publishCall.await() to pdfCall.await()
+        }
+
+        val accepted: JsonObject? = when (response) {
+            is NetworkResponse.Success -> response.body
+            is NetworkResponse.ServerError -> return publishFailure(
+                PublishFailureReason.PUBLISH_REJECTED,
+                response.body.readableMessage("Publish failed (HTTP ${response.code})")
+            )
+
+            is NetworkResponse.NetworkError ->
+                return publishFailure(PublishFailureReason.NETWORK_ERROR, "Couldn't reach the server", response.error)
+
+            // A 2xx with an empty body (the 202 the backend sends) lands here; that is still accepted
+            is NetworkResponse.UnknownError ->
+                if (response.response?.isSuccessful == true) null
+                else return publishFailure(PublishFailureReason.NETWORK_ERROR, "Couldn't reach the server", response.error)
+        }
+        pdfUpload.exceptionOrNull()?.let { return Result.failure(it) }
+
+        logger.info(TAG, "Published $documentId (session $sessionId) with ${sections.size()} sections and the PDF")
+        val fromResponse = accepted?.get("data")
+            ?.takeIf { it.isJsonObject }?.asJsonObject
+            ?.get("publish")?.takeIf { it.isJsonObject }?.asJsonObject
+            ?.let { parsePublishStatus(it) }
+        val status = fromResponse?.takeIf { it.state != PublishState.NOT_PUBLISHED }
+            ?: publishStatus(documentId).getOrNull()
+        return Result.success(status.afterAcceptedPublish())
+    }
+
+    /** Gets the vault form and posts the PDF to it, fetching a fresh form once if it expired. */
+    private suspend fun uploadPdf(sessionId: String, documentId: String, pdf: ByteArray): Result<Unit> {
+        val form = vaultUploadForm(sessionId, documentId)
+            ?: return publishFailure(PublishFailureReason.PDF_UPLOAD_REJECTED, "Couldn't get the upload form for the PDF")
+        var status = postPdf(form.url, form.fields, pdf)
+        if (status == VAULT_FORM_EXPIRED) {
+            logger.info(TAG, "Vault upload form expired for $documentId, fetching a new one")
+            vaultUploadForm(sessionId, documentId)?.let { status = postPdf(it.url, it.fields, pdf) }
+        }
+        return if (status in 200..399) {
+            Result.success(Unit)
+        } else {
+            publishFailure(PublishFailureReason.PDF_UPLOAD_REJECTED, "The PDF copy failed to upload (HTTP $status)")
+        }
+    }
+
+    private suspend fun vaultUploadForm(sessionId: String, documentId: String): VaultUploadForm? =
+        when (val response = apiService.getVaultUploadForm(sessionId, documentId)) {
+            is NetworkResponse.Success -> parseVaultUploadForm(response.body).also {
+                if (it == null) logger.warn(TAG, "Vault upload form missing in the response for $documentId")
             }
 
-            is NetworkResponse.ServerError ->
-                return Result.failure(Exception(response.body.readableMessage("Publish failed (HTTP ${response.code})")))
+            is NetworkResponse.ServerError -> {
+                logger.warn(TAG, "Vault upload form failed for $documentId: ${response.body.readableMessage("HTTP ${response.code}")}")
+                null
+            }
 
-            is NetworkResponse.NetworkError -> return Result.failure(response.error)
-            is NetworkResponse.UnknownError -> return Result.failure(response.error)
+            is NetworkResponse.NetworkError -> {
+                logger.warn(TAG, "Vault upload form failed for $documentId", response.error)
+                null
+            }
+
+            is NetworkResponse.UnknownError -> {
+                logger.warn(TAG, "Vault upload form failed for $documentId", response.error)
+                null
+            }
         }
+
+    private fun <T> publishFailure(
+        reason: PublishFailureReason,
+        message: String,
+        cause: Throwable? = null
+    ): Result<T> {
+        logger.warn(TAG, "Publish failed ($reason): $message", cause)
+        return Result.failure(PublishException(reason, message, cause))
     }
 
     /** The note's current publish state, from Get Document. */

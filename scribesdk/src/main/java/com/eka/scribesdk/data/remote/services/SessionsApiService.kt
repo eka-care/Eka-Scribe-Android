@@ -126,13 +126,24 @@ internal interface SessionsApiService {
     ): NetworkResponse<GetSessionResponse, SessionsErrorResponse>
 
     /**
-     * Publish Document: sends the note to the EMR (same as publishDocument in the web SDK).
-     * The response is read loosely; the publish state is read back with [getDocument] if needed.
+     * Publish Document: sends the note to the EMR. The body is `{"sections": [...]}`, which the
+     * backend requires (the web app sends the same). The response is read loosely; the publish
+     * state is read back with [getDocument] if needed.
      */
     @POST("voice/api/v1/sessions/{session_id}/documents/{document_id}/publish")
     suspend fun publishDocument(
         @Path("session_id") sessionId: String,
         @Path("document_id") documentId: String,
         @Body request: JsonObject
+    ): NetworkResponse<JsonObject, SessionsErrorResponse>
+
+    /**
+     * Signed S3 form for the note's PDF copy in the vault: `{"data": {"upload": {"url", "fields"}}}`.
+     * Same call the web app makes before uploading the reviewed PDF.
+     */
+    @GET("voice/api/v1/sessions/{session_id}/documents/{document_id}/vault-upload")
+    suspend fun getVaultUploadForm(
+        @Path("session_id") sessionId: String,
+        @Path("document_id") documentId: String
     ): NetworkResponse<JsonObject, SessionsErrorResponse>
 }
