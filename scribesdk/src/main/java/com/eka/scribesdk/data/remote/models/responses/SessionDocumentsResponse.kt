@@ -58,7 +58,9 @@ internal fun JsonObject.toSessionDetails(sessionId: String): SessionDetails {
     val patient = data.get("patient_details")?.takeIf { it.isJsonObject }?.asJsonObject?.let { p ->
         val oid = p.primitiveString("oid")?.takeIf { it.isNotBlank() }
         val name = (p.primitiveString("name") ?: p.primitiveString("username"))?.takeIf { it.isNotBlank() }
-        if (oid == null && name == null) null else SessionPatient(oid = oid, name = name)
+        val age = p.primitiveString("age")?.takeIf { it.isNotBlank() }
+        val gender = (p.primitiveString("gender") ?: p.primitiveString("biologicalSex"))?.takeIf { it.isNotBlank() }
+        if (oid == null && name == null) null else SessionPatient(oid = oid, name = name, age = age, gender = gender)
     }
     val context = data.get("context")?.takeIf { it.isJsonObject }?.asJsonObject
     val linked = context?.get("past_sessions")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { element ->

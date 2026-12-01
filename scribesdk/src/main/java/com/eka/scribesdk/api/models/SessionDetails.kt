@@ -15,6 +15,10 @@ data class SessionDetails(
 data class SessionPatient(
     val oid: String?,
     val name: String?,
+    /** Age as the server has it (e.g. "3"); null when not set. */
+    val age: String? = null,
+    /** "M", "F" or "O" as the server has it; null when not set. */
+    val gender: String? = null,
 )
 
 data class LinkedSession(

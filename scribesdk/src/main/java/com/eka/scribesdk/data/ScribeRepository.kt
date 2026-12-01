@@ -19,6 +19,8 @@ import com.eka.scribesdk.data.remote.models.responses.toSessionResult
 import com.eka.scribesdk.data.remote.models.responses.toTemplateItem
 import com.eka.scribesdk.data.remote.models.responses.toTranscriptResult
 import com.eka.scribesdk.data.remote.models.responses.toUserConfigs
+import com.eka.scribesdk.data.remote.models.responses.toPrintHeaderFooter
+import com.eka.scribesdk.api.models.PrintHeaderFooter
 import com.eka.scribesdk.data.remote.services.ScribeApiService
 import com.eka.scribesdk.session.SessionApiRouter
 import com.eka.scribesdk.session.SessionFetchState
@@ -210,6 +212,20 @@ internal class ScribeRepository(
     }
 
     // ---- User config APIs ----
+
+    /** The print header and footer from the user's EkaScribe config; empty when none is set. */
+    suspend fun getPrintHeaderFooter(): Result<PrintHeaderFooter> = try {
+        when (val response = apiService.getUserConfig()) {
+            is NetworkResponse.Success ->
+                Result.success(response.body.data?.toPrintHeaderFooter() ?: PrintHeaderFooter())
+
+            is NetworkResponse.ServerError -> Result.failure(Exception("Error fetching print settings"))
+            is NetworkResponse.NetworkError -> Result.failure(response.error)
+            is NetworkResponse.UnknownError -> Result.failure(response.error)
+        }
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
 
     suspend fun getUserConfigs(): Result<UserConfigs> {
         return try {

@@ -745,6 +745,16 @@ object EkaScribe {
     }
 
     /**
+     * The doctor's EkaScribe print header and footer (the same the web app prints and publishes
+     * with). Empty ([PrintHeaderFooter.isSet] false) when not set; then use the doctor's
+     * prescription template header and footer, as the web does.
+     */
+    suspend fun getPrintHeaderFooter(): Result<com.eka.scribesdk.api.models.PrintHeaderFooter> =
+        withContext(Dispatchers.IO) {
+            requireRepository().getPrintHeaderFooter()
+        }
+
+    /**
      * Update user preferences (consultation mode, languages, templates, model type).
      */
     suspend fun updateUserConfigs(
