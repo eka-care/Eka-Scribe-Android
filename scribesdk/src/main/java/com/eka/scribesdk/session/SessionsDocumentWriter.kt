@@ -4,6 +4,9 @@ import com.eka.scribesdk.api.models.PublishException
 import com.eka.scribesdk.api.models.PublishFailureReason
 import com.eka.scribesdk.api.models.PublishState
 import com.eka.scribesdk.api.models.PublishStatus
+import com.eka.scribesdk.api.models.EventType
+import com.eka.scribesdk.api.models.SessionEvent
+import com.eka.scribesdk.api.models.SessionEventName
 import com.eka.scribesdk.api.models.SessionData
 import com.eka.scribesdk.common.logging.Logger
 import com.eka.scribesdk.data.remote.models.requests.UpsertDocumentRequest
@@ -53,6 +56,8 @@ import java.util.concurrent.TimeUnit
 internal class SessionsDocumentWriter(
     private val apiService: SessionsApiService,
     private val logger: Logger,
+    /** Publish events for the app's analytics (the same steps web tracks). */
+    private val onEvent: (SessionEvent) -> Unit = {},
     /** POSTs the PDF to a signed S3 form; returns the HTTP status (0 if the request failed). Replaceable in tests. */
     private val postPdf: suspend (url: String, fields: Map<String, String>, pdf: ByteArray) -> Int =
         { url, fields, pdf -> defaultPostPdf(url, fields, pdf) },
@@ -88,14 +93,21 @@ internal class SessionsDocumentWriter(
                 raw.lowercase() in STATUSES_FAILED -> PublishState.FAILED
                 else -> PublishState.NOT_PUBLISHED
             }
-            val updatedAt = webhook.get("updated_at")
+            val updatedAt = webhook.epochMs("updated_at")
+            // Web's getLastPublishedAt: the publish time, kept in published_at once an edit unpublishes
+            val lastPublishedAt = if (state == PublishState.PUBLISHED) updatedAt else webhook.epochMs("published_at")
+            return PublishStatus(state, updatedAt, raw, lastPublishedAt)
+        }
+
+        /** An epoch field in seconds or millis (the web writes seconds), as millis. */
+        private fun JsonObject.epochMs(field: String): Long? =
+            get(field)
                 ?.takeIf { it.isJsonPrimitive }
                 ?.asString
                 ?.toDoubleOrNull()
                 ?.toLong()
+                ?.takeIf { it > 0 }
                 ?.let { if (it < MILLIS_THRESHOLD) it * 1000 else it }
-            return PublishStatus(state, updatedAt, raw)
-        }
 
         /**
          * The sections to publish, with `payload.ai_suggestions` removed (as the web does before
@@ -248,7 +260,7 @@ internal class SessionsDocumentWriter(
             val document = fetchDocument(sessionId, item.documentId).getOrElse { return Result.failure(it) }
             val url = document.presignedUrl
             if (url.isNullOrBlank()) return Result.failure(Exception("No upload URL returned for ${item.documentId}"))
-            if (attempt == 0 && document.isPublishedToEmr()) unpublish(sessionId, item.documentId)
+            if (attempt == 0 && document.isPublishedToEmr()) unpublish(sessionId, item.documentId, document.publish)
             val ok = try {
                 putContent(url, item.data)
             } catch (e: Exception) {
@@ -286,10 +298,11 @@ internal class SessionsDocumentWriter(
         sectionsJson: String,
         pdf: ByteArray
     ): Result<PublishStatus> {
+        event(sessionId, documentId, SessionEventName.PUBLISH_REQUESTED, EventType.INFO, "Publish requested")
         val sections = parseSections(sectionsJson)
-            ?: return publishFailure(PublishFailureReason.NO_SECTIONS, "There is nothing to publish yet")
+            ?: return publishBlocked(sessionId, documentId, PublishFailureReason.NO_SECTIONS, "There is nothing to publish yet")
         if (pdf.isEmpty()) {
-            return publishFailure(PublishFailureReason.PDF_GENERATION_FAILED, "The PDF copy of the note is empty")
+            return publishBlocked(sessionId, documentId, PublishFailureReason.PDF_GENERATION_FAILED, "The PDF copy of the note is empty")
         }
         val body = JsonObject().apply { add("sections", sections) }
 
@@ -302,29 +315,84 @@ internal class SessionsDocumentWriter(
 
         val accepted: JsonObject? = when (response) {
             is NetworkResponse.Success -> response.body
-            is NetworkResponse.ServerError -> return publishFailure(
-                PublishFailureReason.PUBLISH_REJECTED,
-                response.body.readableMessage("Publish failed (HTTP ${response.code})")
+            is NetworkResponse.ServerError -> return publishFailed(
+                sessionId, documentId,
+                publishFailure(
+                    PublishFailureReason.PUBLISH_REJECTED,
+                    response.body.readableMessage("Publish failed (HTTP ${response.code})")
+                ),
+                statusCode = response.code
             )
 
-            is NetworkResponse.NetworkError ->
-                return publishFailure(PublishFailureReason.NETWORK_ERROR, "Couldn't reach the server", response.error)
+            is NetworkResponse.NetworkError -> return publishFailed(
+                sessionId, documentId,
+                publishFailure(PublishFailureReason.NETWORK_ERROR, "Couldn't reach the server", response.error)
+            )
 
             // A 2xx with an empty body (the 202 the backend sends) lands here; that is still accepted
             is NetworkResponse.UnknownError ->
                 if (response.response?.isSuccessful == true) null
-                else return publishFailure(PublishFailureReason.NETWORK_ERROR, "Couldn't reach the server", response.error)
+                else return publishFailed(
+                    sessionId, documentId,
+                    publishFailure(PublishFailureReason.NETWORK_ERROR, "Couldn't reach the server", response.error)
+                )
         }
-        pdfUpload.exceptionOrNull()?.let { return Result.failure(it) }
+        pdfUpload.exceptionOrNull()?.let { return publishFailed(sessionId, documentId, Result.failure(it)) }
 
         logger.info(TAG, "Published $documentId (session $sessionId) with ${sections.size()} sections and the PDF")
         val fromResponse = accepted?.get("data")
             ?.takeIf { it.isJsonObject }?.asJsonObject
             ?.get("publish")?.takeIf { it.isJsonObject }?.asJsonObject
             ?.let { parsePublishStatus(it) }
-        val status = fromResponse?.takeIf { it.state != PublishState.NOT_PUBLISHED }
-            ?: publishStatus(documentId).getOrNull()
-        return Result.success(status.afterAcceptedPublish())
+        val status = (fromResponse?.takeIf { it.state != PublishState.NOT_PUBLISHED }
+            ?: publishStatus(documentId).getOrNull()).afterAcceptedPublish()
+        event(
+            sessionId, documentId, SessionEventName.PUBLISH_SUCCESS, EventType.SUCCESS, "Published",
+            "state" to status.state.name, "section_count" to sections.size().toString()
+        )
+        return Result.success(status)
+    }
+
+    private fun <T> publishBlocked(
+        sessionId: String,
+        documentId: String,
+        reason: PublishFailureReason,
+        message: String
+    ): Result<T> {
+        event(sessionId, documentId, SessionEventName.PUBLISH_BLOCKED, EventType.ERROR, message, "reason" to reason.name)
+        return publishFailure(reason, message)
+    }
+
+    /** Sends PUBLISH_FAILED for [result] (a failure) with its reason, and returns it. */
+    private fun <T> publishFailed(
+        sessionId: String,
+        documentId: String,
+        result: Result<T>,
+        statusCode: Int? = null
+    ): Result<T> {
+        val error = result.exceptionOrNull()
+        val reason = (error as? PublishException)?.reason ?: PublishFailureReason.NETWORK_ERROR
+        val extra = buildList {
+            add("reason" to reason.name)
+            statusCode?.let { add("status_code" to it.toString()) }
+        }
+        event(sessionId, documentId, SessionEventName.PUBLISH_FAILED, EventType.ERROR, error?.message ?: "Publish failed", *extra.toTypedArray())
+        return result
+    }
+
+    private fun event(
+        sessionId: String,
+        documentId: String,
+        name: SessionEventName,
+        type: EventType,
+        message: String,
+        vararg metadata: Pair<String, String>
+    ) {
+        try {
+            onEvent(SessionEvent(sessionId, name, type, message, mapOf("document_id" to documentId, *metadata)))
+        } catch (e: Exception) {
+            logger.warn(TAG, "Publish event listener failed", e)
+        }
     }
 
     /** Gets the vault form and posts the PDF to it, fetching a fresh form once if it expired. */
@@ -334,6 +402,7 @@ internal class SessionsDocumentWriter(
         var status = postPdf(form.url, form.fields, pdf)
         if (status == VAULT_FORM_EXPIRED) {
             logger.info(TAG, "Vault upload form expired for $documentId, fetching a new one")
+            event(sessionId, documentId, SessionEventName.PUBLISH_VAULT_FORM_EXPIRED, EventType.INFO, "Vault upload form expired")
             vaultUploadForm(sessionId, documentId)?.let { status = postPdf(it.url, it.fields, pdf) }
         }
         return if (status in 200..399) {
@@ -404,12 +473,17 @@ internal class SessionsDocumentWriter(
         return status.equals(STATUS_PUBLISHED, ignoreCase = true)
     }
 
-    /** Mirrors the web's unpublish; a failure is logged and the edit is still saved. */
-    private suspend fun unpublish(sessionId: String, documentId: String) {
+    /**
+     * Mirrors the web's unpublish; a failure is logged and the edit is still saved. Like web it keeps
+     * the last publish time in `published_at`, so "Last published" survives the edit.
+     */
+    private suspend fun unpublish(sessionId: String, documentId: String, current: JsonObject?) {
+        val lastPublishedSec = parsePublishStatus(current).lastPublishedAtMs?.let { it / 1000 }
         val publish = JsonObject().apply {
             add("emr_webhook", JsonObject().apply {
                 addProperty("status", STATUS_UNPUBLISHED)
                 addProperty("updated_at", System.currentTimeMillis() / 1000)
+                lastPublishedSec?.let { addProperty("published_at", it) }
             })
         }
         val request = UpsertDocumentRequest(sessionId = sessionId, documentId = documentId, publish = publish)

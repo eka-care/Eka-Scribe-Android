@@ -318,7 +318,11 @@ object EkaScribe {
                     dm.getSession(sessionId)?.let { it.apiFlow == ApiFlow.SESSIONS_V1 }
                 }
             ),
-            sessionsDocumentWriter = SessionsDocumentWriter(apiService = sessionsApiService, logger = logger),
+            sessionsDocumentWriter = SessionsDocumentWriter(
+                apiService = sessionsApiService,
+                logger = logger,
+                onEvent = { callback.onSessionEvent(it) }
+            ),
             sessionsTemplateProcessor = SessionsTemplateProcessor(apiService = sessionsApiService, logger = logger),
             sessionsApiService = sessionsApiService
         )

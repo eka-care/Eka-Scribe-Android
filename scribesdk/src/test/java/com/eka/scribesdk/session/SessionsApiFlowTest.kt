@@ -7,6 +7,7 @@ import com.eka.scribesdk.api.models.PublishFailureReason
 import com.eka.scribesdk.api.models.PublishState
 import com.eka.scribesdk.api.models.SessionConfig
 import com.eka.scribesdk.api.models.SessionEvent
+import com.eka.scribesdk.api.models.EventType
 import com.eka.scribesdk.api.models.SessionEventName
 import com.eka.scribesdk.api.models.SessionAudioUnavailableException
 import com.eka.scribesdk.api.models.SessionData
@@ -940,15 +941,47 @@ internal class SessionsApiFlowTest {
             DocumentEnvelopeResponse("success", DocumentEnvelopeResponse.DocumentData("doc-1", SESSION_ID, "success", url))
         )
 
-    private fun publishedDocOk() = netSuccess<DocumentEnvelopeResponse, SessionsErrorResponse>(
-        DocumentEnvelopeResponse(
-            "success",
-            DocumentEnvelopeResponse.DocumentData(
-                "doc-1", SESSION_ID, "success", "https://s3.example/put",
-                publish = JsonParser.parseString("""{"emr_webhook": {"status": "success"}}""").asJsonObject
+    private fun publishedDocOk(webhook: String = """{"status": "success"}""") =
+        netSuccess<DocumentEnvelopeResponse, SessionsErrorResponse>(
+            DocumentEnvelopeResponse(
+                "success",
+                DocumentEnvelopeResponse.DocumentData(
+                    "doc-1", SESSION_ID, "success", "https://s3.example/put",
+                    publish = JsonParser.parseString("""{"emr_webhook": $webhook}""").asJsonObject
+                )
             )
         )
-    )
+
+    @Test
+    fun `unpublishing for an edit keeps the last publish time, as web does`() = runTest {
+        val api = FakeSessionsApi().apply {
+            upsertResponse = publishedDocOk("""{"status": "success", "updated_at": 1762165140}""")
+        }
+        val writer = SessionsDocumentWriter(api, NoOpLogger()) { _, _ -> true }
+
+        writer.save(SESSION_ID, listOf(SessionData(templateId = "t1", documentId = "doc-1", data = "SGVsbG8="))).getOrThrow()
+
+        val webhook = api.upsertBodies[1]["publish"].asJsonObject["emr_webhook"].asJsonObject
+        assertEquals("unpublished", webhook["status"].asString)
+        assertEquals(1762165140L, webhook["published_at"].asLong)
+    }
+
+    @Test
+    fun `last publish time comes from updated_at when published and published_at after an edit`() {
+        val published = SessionsDocumentWriter.parsePublishStatus(
+            JsonParser.parseString("""{"emr_webhook": {"status": "success", "updated_at": 1762165140}}""").asJsonObject
+        )
+        assertEquals(1762165140_000L, published.lastPublishedAtMs)
+
+        val edited = SessionsDocumentWriter.parsePublishStatus(
+            JsonParser.parseString("""{"emr_webhook": {"status": "unpublished", "updated_at": 1762169999, "published_at": 1762165140}}""").asJsonObject
+        )
+        assertEquals(PublishState.NOT_PUBLISHED, edited.state)
+        assertEquals(1762169999_000L, edited.updatedAtMs)
+        assertEquals(1762165140_000L, edited.lastPublishedAtMs)
+
+        assertNull(SessionsDocumentWriter.parsePublishStatus(null).lastPublishedAtMs)
+    }
 
     // ---- context (typed on the web's Context tab) ----
 
@@ -1336,12 +1369,69 @@ internal class SessionsApiFlowTest {
     private fun writer(
         api: FakeSessionsApi,
         posts: MutableList<PdfPost> = mutableListOf(),
+        events: MutableList<SessionEvent> = mutableListOf(),
         s3Status: (attempt: Int) -> Int = { 204 }
     ) = SessionsDocumentWriter(
         api,
         NoOpLogger(),
+        onEvent = { events += it },
         postPdf = { url, fields, bytes -> posts += PdfPost(url, fields, bytes); s3Status(posts.size) }
     ) { _, _ -> true }
+
+    @Test
+    fun `publish sends requested and success events`() = runTest {
+        val events = mutableListOf<SessionEvent>()
+
+        writer(publishApi(), events = events).publish(SESSION_ID, "doc-1", sectionsJson, pdf).getOrThrow()
+
+        assertEquals(listOf(SessionEventName.PUBLISH_REQUESTED, SessionEventName.PUBLISH_SUCCESS), events.map { it.eventName })
+        assertTrue(events.all { it.sessionId == SESSION_ID && it.metadata["document_id"] == "doc-1" })
+        assertEquals(EventType.SUCCESS, events.last().eventType)
+        assertEquals("2", events.last().metadata["section_count"])
+    }
+
+    @Test
+    fun `a rejected publish sends a failed event with the reason and status`() = runTest {
+        val api = publishApi().apply { publishResponse = netServerError("boom", 500) }
+        val events = mutableListOf<SessionEvent>()
+
+        writer(api, events = events).publish(SESSION_ID, "doc-1", sectionsJson, pdf)
+
+        val failed = events.single { it.eventName == SessionEventName.PUBLISH_FAILED }
+        assertEquals("PUBLISH_REJECTED", failed.metadata["reason"])
+        assertEquals("500", failed.metadata["status_code"])
+    }
+
+    @Test
+    fun `a pdf upload failure sends a failed event`() = runTest {
+        val events = mutableListOf<SessionEvent>()
+
+        writer(publishApi(), events = events, s3Status = { 500 }).publish(SESSION_ID, "doc-1", sectionsJson, pdf)
+
+        assertEquals("PDF_UPLOAD_REJECTED", events.single { it.eventName == SessionEventName.PUBLISH_FAILED }.metadata["reason"])
+    }
+
+    @Test
+    fun `a blocked publish sends a blocked event and no request`() = runTest {
+        val api = publishApi()
+        val events = mutableListOf<SessionEvent>()
+
+        writer(api, events = events).publish(SESSION_ID, "doc-1", "[]", pdf)
+
+        assertEquals(listOf(SessionEventName.PUBLISH_REQUESTED, SessionEventName.PUBLISH_BLOCKED), events.map { it.eventName })
+        assertEquals("NO_SECTIONS", events.last().metadata["reason"])
+        assertTrue(api.publishCalls.isEmpty())
+    }
+
+    @Test
+    fun `an expired vault form sends an event`() = runTest {
+        val events = mutableListOf<SessionEvent>()
+
+        writer(publishApi(vaultForm("https://s3/old"), vaultForm("https://s3/new")), events = events, s3Status = { if (it == 1) 403 else 204 })
+            .publish(SESSION_ID, "doc-1", sectionsJson, pdf).getOrThrow()
+
+        assertTrue(events.any { it.eventName == SessionEventName.PUBLISH_VAULT_FORM_EXPIRED })
+    }
 
     private fun Result<*>.failureReason() = (exceptionOrNull() as? PublishException)?.reason
 

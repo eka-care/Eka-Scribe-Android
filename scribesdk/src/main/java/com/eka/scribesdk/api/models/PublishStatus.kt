@@ -11,7 +11,12 @@ data class PublishStatus(
     /** When the publish state last changed (epoch millis); the "Last done" time. Null if unknown. */
     val updatedAtMs: Long?,
     /** `emr_webhook.status` exactly as the server sent it, for values this SDK does not map. */
-    val rawStatus: String?
+    val rawStatus: String?,
+    /**
+     * When the note was last published (epoch millis), kept after an edit unpublishes it, so the
+     * app can show "Last published" like web. Null if it was never published.
+     */
+    val lastPublishedAtMs: Long? = null
 )
 
 enum class PublishState {
