@@ -16,7 +16,12 @@ data class PublishStatus(
      * When the note was last published (epoch millis), kept after an edit unpublishes it, so the
      * app can show "Last published" like web. Null if it was never published.
      */
-    val lastPublishedAtMs: Long? = null
+    val lastPublishedAtMs: Long? = null,
+    /**
+     * What the note was filed as when it was published. Like web, the first publish fixes it, so
+     * an app shows it instead of a choice once set. Null before the first publish.
+     */
+    val documentType: PublishDocumentType? = null
 )
 
 enum class PublishState {
@@ -57,3 +62,25 @@ class PublishException(
     message: String,
     cause: Throwable? = null
 ) : Exception(message, cause)
+
+/**
+ * What a published note is filed as in the patient's records. Same list, ids and default as the
+ * web app (`publish-document-types.ts`). [id] is sent as `publish_document_type`.
+ */
+enum class PublishDocumentType(val id: String, val displayName: String) {
+    PRESCRIPTION("prescription", "Prescription"),
+    LAB_REPORT("lab_report", "Lab report"),
+    DISCHARGE_SUMMARY("discharge_summary", "Discharge summary"),
+    VACCINE_CERTIFICATE("vaccine_certificate", "Vaccine certificate"),
+    INSURANCE("insurance", "Insurance"),
+    INVOICE("invoice", "Invoice"),
+    SCAN("scan", "Scan"),
+    OTHER("other", "Other");
+
+    companion object {
+        /** Web's default for a note never published before. */
+        val DEFAULT = PRESCRIPTION
+
+        fun fromId(id: String?): PublishDocumentType? = entries.firstOrNull { it.id.equals(id, ignoreCase = true) }
+    }
+}

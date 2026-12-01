@@ -4,6 +4,7 @@ import com.eka.scribesdk.api.models.OutputTemplate
 import com.eka.scribesdk.api.models.PatientDetail
 import com.eka.scribesdk.api.models.PublishException
 import com.eka.scribesdk.api.models.PublishFailureReason
+import com.eka.scribesdk.api.models.PublishDocumentType
 import com.eka.scribesdk.api.models.PublishState
 import com.eka.scribesdk.api.models.SessionConfig
 import com.eka.scribesdk.api.models.SessionEvent
@@ -154,9 +155,15 @@ internal class SessionsApiFlowTest {
         /** Answered in order; the last one repeats. */
         val vaultFormResponses = ArrayDeque<NetworkResponse<JsonObject, SessionsErrorResponse>>()
         var vaultFormCalls = 0
+        val vaultFormTypes = mutableListOf<String?>()
 
-        override suspend fun getVaultUploadForm(sessionId: String, documentId: String): NetworkResponse<JsonObject, SessionsErrorResponse> {
+        override suspend fun getVaultUploadForm(
+            sessionId: String,
+            documentId: String,
+            publishDocumentType: String?
+        ): NetworkResponse<JsonObject, SessionsErrorResponse> {
             vaultFormCalls++
+            vaultFormTypes += publishDocumentType
             return if (vaultFormResponses.size > 1) vaultFormResponses.removeFirst() else vaultFormResponses.first()
         }
 
@@ -1453,6 +1460,45 @@ internal class SessionsApiFlowTest {
         assertTrue(post.pdf.contentEquals(pdf))
         assertEquals(PublishState.PUBLISHED, status.state)
         assertEquals(1762165140_000L, status.updatedAtMs)
+    }
+
+    @Test
+    fun `publish sends the document type in the body and on the vault form, as web does`() = runTest {
+        val api = publishApi()
+
+        val status = writer(api).publish(SESSION_ID, "doc-1", sectionsJson, pdf, PublishDocumentType.DISCHARGE_SUMMARY).getOrThrow()
+
+        assertEquals("discharge_summary", api.publishBodies.single()["publish_document_type"].asString)
+        assertEquals(listOf<String?>("discharge_summary"), api.vaultFormTypes)
+        assertEquals(PublishDocumentType.DISCHARGE_SUMMARY, status.documentType)
+    }
+
+    @Test
+    fun `without a document type nothing is sent and the server decides`() = runTest {
+        val api = publishApi()
+
+        writer(api).publish(SESSION_ID, "doc-1", sectionsJson, pdf).getOrThrow()
+
+        assertNull(api.publishBodies.single()["publish_document_type"])
+        assertEquals(listOf<String?>(null), api.vaultFormTypes)
+    }
+
+    @Test
+    fun `publishStatus reads the type the note was filed as`() = runTest {
+        val api = FakeSessionsApi().apply {
+            getDocumentResponse = netSuccess(
+                DocumentEnvelopeResponse(
+                    "success",
+                    DocumentEnvelopeResponse.DocumentData(
+                        "doc-1", SESSION_ID, "success", null,
+                        publish = JsonParser.parseString("""{"emr_webhook": {"status": "success"}}""").asJsonObject,
+                        publishDocumentType = "lab_report"
+                    )
+                )
+            )
+        }
+
+        assertEquals(PublishDocumentType.LAB_REPORT, writer(api).publishStatus("doc-1").getOrThrow().documentType)
     }
 
     @Test

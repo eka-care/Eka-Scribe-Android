@@ -80,7 +80,16 @@ internal fun JsonObject.toSessionDetails(sessionId: String): SessionDetails {
         val id = o.primitiveString("id") ?: return@mapNotNull null
         SessionAttachment(documentId = id, patientOid = o.primitiveString("patient_oid") ?: o.primitiveString("patient_id"))
     }.orEmpty()
-    return SessionDetails(sessionId = sessionId, patient = patient, linkedSessions = linked, attachments = attachments)
+    // The session's created_at (epoch seconds), else its first document's
+    val createdAtSec = data.get("created_at")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asDouble?.toLong()
+        ?: toDocumentCreatedAt().values.minOrNull()
+    return SessionDetails(
+        sessionId = sessionId,
+        patient = patient,
+        linkedSessions = linked,
+        attachments = attachments,
+        createdAtMs = createdAtSec?.let { it * 1000 }
+    )
 }
 
 private fun JsonObject.primitiveString(key: String): String? =

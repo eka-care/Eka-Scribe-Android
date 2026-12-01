@@ -130,6 +130,9 @@ internal data class DocumentEnvelopeResponse(
         val documentType: String? = null,
         /** Publish state, e.g. `{"emr_webhook": {"status": "success", ...}}` once pushed to the EMR. */
         @SerializedName("publish")
-        val publish: JsonObject? = null
+        val publish: JsonObject? = null,
+        /** What the note was filed as on publish (e.g. `prescription`); fixed after the first publish. */
+        @SerializedName("publish_document_type")
+        val publishDocumentType: String? = null
     )
 }

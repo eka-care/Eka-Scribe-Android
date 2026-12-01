@@ -4,6 +4,7 @@ import com.eka.scribesdk.api.models.PublishException
 import com.eka.scribesdk.api.models.PublishFailureReason
 import com.eka.scribesdk.api.models.PublishState
 import com.eka.scribesdk.api.models.PublishStatus
+import com.eka.scribesdk.api.models.PublishDocumentType
 import com.eka.scribesdk.api.models.EventType
 import com.eka.scribesdk.api.models.SessionEvent
 import com.eka.scribesdk.api.models.SessionEventName
@@ -296,20 +297,27 @@ internal class SessionsDocumentWriter(
         sessionId: String,
         documentId: String,
         sectionsJson: String,
-        pdf: ByteArray
+        pdf: ByteArray,
+        documentType: PublishDocumentType? = null
     ): Result<PublishStatus> {
-        event(sessionId, documentId, SessionEventName.PUBLISH_REQUESTED, EventType.INFO, "Publish requested")
+        event(
+            sessionId, documentId, SessionEventName.PUBLISH_REQUESTED, EventType.INFO, "Publish requested",
+            *listOfNotNull(documentType?.let { "document_type" to it.id }).toTypedArray()
+        )
         val sections = parseSections(sectionsJson)
             ?: return publishBlocked(sessionId, documentId, PublishFailureReason.NO_SECTIONS, "There is nothing to publish yet")
         if (pdf.isEmpty()) {
             return publishBlocked(sessionId, documentId, PublishFailureReason.PDF_GENERATION_FAILED, "The PDF copy of the note is empty")
         }
-        val body = JsonObject().apply { add("sections", sections) }
+        val body = JsonObject().apply {
+            add("sections", sections)
+            documentType?.let { addProperty("publish_document_type", it.id) }
+        }
 
         // The publish call and the PDF upload don't depend on each other, so they run together
         val (response, pdfUpload) = coroutineScope {
             val publishCall = async { apiService.publishDocument(sessionId, documentId, body) }
-            val pdfCall = async { uploadPdf(sessionId, documentId, pdf) }
+            val pdfCall = async { uploadPdf(sessionId, documentId, pdf, documentType) }
             publishCall.await() to pdfCall.await()
         }
 
@@ -346,6 +354,7 @@ internal class SessionsDocumentWriter(
             ?.let { parsePublishStatus(it) }
         val status = (fromResponse?.takeIf { it.state != PublishState.NOT_PUBLISHED }
             ?: publishStatus(documentId).getOrNull()).afterAcceptedPublish()
+            .let { if (it.documentType == null && documentType != null) it.copy(documentType = documentType) else it }
         event(
             sessionId, documentId, SessionEventName.PUBLISH_SUCCESS, EventType.SUCCESS, "Published",
             "state" to status.state.name, "section_count" to sections.size().toString()
@@ -396,14 +405,19 @@ internal class SessionsDocumentWriter(
     }
 
     /** Gets the vault form and posts the PDF to it, fetching a fresh form once if it expired. */
-    private suspend fun uploadPdf(sessionId: String, documentId: String, pdf: ByteArray): Result<Unit> {
-        val form = vaultUploadForm(sessionId, documentId)
+    private suspend fun uploadPdf(
+        sessionId: String,
+        documentId: String,
+        pdf: ByteArray,
+        documentType: PublishDocumentType?
+    ): Result<Unit> {
+        val form = vaultUploadForm(sessionId, documentId, documentType)
             ?: return publishFailure(PublishFailureReason.PDF_UPLOAD_REJECTED, "Couldn't get the upload form for the PDF")
         var status = postPdf(form.url, form.fields, pdf)
         if (status == VAULT_FORM_EXPIRED) {
             logger.info(TAG, "Vault upload form expired for $documentId, fetching a new one")
             event(sessionId, documentId, SessionEventName.PUBLISH_VAULT_FORM_EXPIRED, EventType.INFO, "Vault upload form expired")
-            vaultUploadForm(sessionId, documentId)?.let { status = postPdf(it.url, it.fields, pdf) }
+            vaultUploadForm(sessionId, documentId, documentType)?.let { status = postPdf(it.url, it.fields, pdf) }
         }
         return if (status in 200..399) {
             Result.success(Unit)
@@ -412,8 +426,12 @@ internal class SessionsDocumentWriter(
         }
     }
 
-    private suspend fun vaultUploadForm(sessionId: String, documentId: String): VaultUploadForm? =
-        when (val response = apiService.getVaultUploadForm(sessionId, documentId)) {
+    private suspend fun vaultUploadForm(
+        sessionId: String,
+        documentId: String,
+        documentType: PublishDocumentType?
+    ): VaultUploadForm? =
+        when (val response = apiService.getVaultUploadForm(sessionId, documentId, documentType?.id)) {
             is NetworkResponse.Success -> parseVaultUploadForm(response.body).also {
                 if (it == null) logger.warn(TAG, "Vault upload form missing in the response for $documentId")
             }
@@ -449,7 +467,9 @@ internal class SessionsDocumentWriter(
             is NetworkResponse.Success -> {
                 val data = response.body.data
                 if (data == null) Result.failure(Exception("No document returned for $documentId"))
-                else Result.success(parsePublishStatus(data.publish))
+                else Result.success(
+                    parsePublishStatus(data.publish).copy(documentType = PublishDocumentType.fromId(data.publishDocumentType))
+                )
             }
 
             is NetworkResponse.ServerError ->

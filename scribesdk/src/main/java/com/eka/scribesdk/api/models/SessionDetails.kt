@@ -10,6 +10,8 @@ data class SessionDetails(
     val patient: SessionPatient?,
     val linkedSessions: List<LinkedSession>,
     val attachments: List<SessionAttachment>,
+    /** When the session was created (epoch millis), e.g. for the printed patient line. Null if unknown. */
+    val createdAtMs: Long? = null,
 )
 
 data class SessionPatient(

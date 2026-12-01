@@ -362,9 +362,10 @@ internal class ScribeRepository(
         sessionId: String,
         documentId: String,
         sectionsJson: String,
-        pdf: ByteArray
+        pdf: ByteArray,
+        documentType: com.eka.scribesdk.api.models.PublishDocumentType? = null
     ): Result<PublishStatus> =
-        withDocumentWriter(sessionId) { it.publish(sessionId, documentId, sectionsJson, pdf) }
+        withDocumentWriter(sessionId) { it.publish(sessionId, documentId, sectionsJson, pdf, documentType) }
 
     suspend fun getPublishStatus(sessionId: String, documentId: String): Result<PublishStatus> =
         withDocumentWriter(sessionId) { it.publishStatus(documentId) }

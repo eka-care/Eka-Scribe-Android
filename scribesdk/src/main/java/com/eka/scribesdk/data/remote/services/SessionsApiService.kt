@@ -144,6 +144,8 @@ internal interface SessionsApiService {
     @GET("voice/api/v1/sessions/{session_id}/documents/{document_id}/vault-upload")
     suspend fun getVaultUploadForm(
         @Path("session_id") sessionId: String,
-        @Path("document_id") documentId: String
+        @Path("document_id") documentId: String,
+        /** The type the note is filed as (web sends it too); omitted when null. */
+        @retrofit2.http.Query("publish_document_type") publishDocumentType: String? = null
     ): NetworkResponse<JsonObject, SessionsErrorResponse>
 }

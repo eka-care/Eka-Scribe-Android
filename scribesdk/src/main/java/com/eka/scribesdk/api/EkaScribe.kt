@@ -809,6 +809,8 @@ object EkaScribe {
      *   shape (`key`, `display_name`, `kind`, `payload`, `order`, `status`, `edited_by_user`).
      *   The backend requires it. The web builds it from the editor with `tiptapToSections`.
      * - [pdf]: the reviewed page as a PDF. It is uploaded to the vault as the note's copy.
+     * - [documentType]: what the note is filed as (web's "Document type"). The first publish fixes
+     *   it; afterwards [PublishStatus.documentType] has it. Null lets the server decide.
      *
      * The publish call and the PDF upload run together; if either fails the result is a
      * [com.eka.scribesdk.api.models.PublishException] whose `reason` names the step. On success it
@@ -821,10 +823,11 @@ object EkaScribe {
         sessionId: String,
         documentId: String,
         sectionsJson: String,
-        pdf: ByteArray
+        pdf: ByteArray,
+        documentType: com.eka.scribesdk.api.models.PublishDocumentType? = null
     ): Result<PublishStatus> =
         withContext(Dispatchers.IO) {
-            requireRepository().publishNote(sessionId, documentId, sectionsJson, pdf)
+            requireRepository().publishNote(sessionId, documentId, sectionsJson, pdf, documentType)
         }
 
     /**
