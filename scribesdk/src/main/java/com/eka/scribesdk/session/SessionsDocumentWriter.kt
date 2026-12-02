@@ -25,8 +25,6 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.haroldadmin.cnradapter.NetworkResponse
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -283,7 +281,8 @@ internal class SessionsDocumentWriter(
     }
 
     /**
-     * Publishes the note to the EMR the way the web app does. Two steps run together:
+     * Publishes the note to the EMR the way the web app does, in two steps (2 runs first, so the
+     * vault entry is set up once):
      * 1. `POST /sessions/{id}/documents/{doc}/publish` with `{"sections": [...]}`, the doctor's final
      *    note. The backend requires the sections.
      * 2. The reviewed [pdf] goes to the vault: `GET .../vault-upload` returns a signed S3 form and
@@ -314,12 +313,10 @@ internal class SessionsDocumentWriter(
             documentType?.let { addProperty("publish_document_type", it.id) }
         }
 
-        // The publish call and the PDF upload don't depend on each other, so they run together
-        val (response, pdfUpload) = coroutineScope {
-            val publishCall = async { apiService.publishDocument(sessionId, documentId, body) }
-            val pdfCall = async { uploadPdf(sessionId, documentId, pdf, documentType) }
-            publishCall.await() to pdfCall.await()
-        }
+        // The PDF goes to the vault first, then the publish call. Sent together, both set up the
+        // note's vault entry at once and a first publish could get a 500 (a retry then worked).
+        val pdfUpload = uploadPdf(sessionId, documentId, pdf, documentType)
+        val response = apiService.publishDocument(sessionId, documentId, body)
 
         val accepted: JsonObject? = when (response) {
             is NetworkResponse.Success -> response.body
