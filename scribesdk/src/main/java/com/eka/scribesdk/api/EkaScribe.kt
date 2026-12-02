@@ -12,6 +12,7 @@ import com.eka.scribesdk.analyser.AnalyserState
 import com.eka.scribesdk.analyser.ModelDownloader
 import com.eka.scribesdk.api.models.PatientDetail
 import com.eka.scribesdk.api.models.PublishState
+import com.eka.scribesdk.api.models.DoctorSuggestion
 import com.eka.scribesdk.api.models.PublishStatus
 import com.eka.scribesdk.api.models.SessionAttachment
 import com.eka.scribesdk.api.models.SessionDetails
@@ -925,6 +926,16 @@ object EkaScribe {
             }
         }
     }
+
+    /**
+     * Doctors to refer a patient to, by name (and optionally specialization), as web and the iOS
+     * SDK's referral search: `GET voice/api/v1/doctors/suggest`.
+     */
+    suspend fun suggestDoctors(name: String, specialization: String? = null): Result<List<DoctorSuggestion>> =
+        withContext(Dispatchers.IO) {
+            if (name.isBlank()) Result.success(emptyList())
+            else requireRepository().suggestDoctors(name.trim(), specialization)
+        }
 
     // ---- Pre-recorded audio file processing ----
 

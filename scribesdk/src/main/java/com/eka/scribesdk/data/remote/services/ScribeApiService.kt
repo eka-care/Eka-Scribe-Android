@@ -108,6 +108,13 @@ internal interface ScribeApiService {
         @Body request: SessionContextRequest
     ): NetworkResponse<JsonObject, JsonObject>
 
+    /** Doctors whose name matches [name], for a referral (`{"doctors": [{doctor_id, name, ...}]}`). */
+    @GET("voice/api/v1/doctors/suggest")
+    suspend fun suggestDoctors(
+        @Query("name") name: String,
+        @Query("specialization") specialization: String? = null
+    ): NetworkResponse<JsonObject, JsonObject>
+
     /** Deletes the session and its output on the server (same as deleteSession in the web SDK). */
     @DELETE("voice/api/v2/transaction/{session_id}")
     suspend fun deleteSession(

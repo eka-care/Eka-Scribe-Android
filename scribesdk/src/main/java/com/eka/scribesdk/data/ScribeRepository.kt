@@ -1,5 +1,6 @@
 package com.eka.scribesdk.data
 
+import com.eka.scribesdk.api.models.DoctorSuggestion
 import com.eka.scribesdk.api.models.PublishStatus
 import com.eka.scribesdk.api.models.ScribeHistoryItem
 import com.eka.scribesdk.api.models.SelectedUserPreferences
@@ -406,6 +407,32 @@ internal class ScribeRepository(
     // ---- Delete session ----
 
     /** Deletes the session on the server. A 404 counts as success: it is already gone. */
+    suspend fun suggestDoctors(name: String, specialization: String?): Result<List<DoctorSuggestion>> {
+        return try {
+            when (val response = apiService.suggestDoctors(name, specialization?.takeIf { it.isNotBlank() })) {
+                is NetworkResponse.Success -> {
+                    val body = response.body
+                    // {"doctors": [...]} or the same inside "data"
+                    val doctors = (body.getAsJsonObject("data")?.getAsJsonArray("doctors")
+                        ?: body.getAsJsonArray("doctors"))
+                    val list = doctors?.mapNotNull { element ->
+                        val o = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                        fun field(key: String) = o.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                        val id = field("doctor_id")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                        val doctorName = field("name")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                        DoctorSuggestion(id, doctorName, field("specialization")?.ifEmpty { null }, field("city")?.ifEmpty { null })
+                    }.orEmpty()
+                    Result.success(list)
+                }
+                is NetworkResponse.ServerError -> Result.failure(Exception("Doctor suggestions failed: HTTP ${response.code}"))
+                is NetworkResponse.NetworkError -> Result.failure(response.error)
+                is NetworkResponse.UnknownError -> Result.failure(response.error)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteSession(sessionId: String): Result<Unit> {
         return try {
             when (val response = apiService.deleteSession(sessionId)) {
