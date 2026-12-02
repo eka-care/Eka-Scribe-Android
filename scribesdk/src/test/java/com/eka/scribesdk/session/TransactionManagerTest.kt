@@ -1221,6 +1221,11 @@ internal class TransactionManagerTest {
             request: com.eka.scribesdk.data.remote.models.requests.SessionContextRequest
         ) = throw NotImplementedError()
 
+        override suspend fun suggestDoctors(
+            name: String,
+            specialization: String?
+        ): NetworkResponse<com.google.gson.JsonObject, com.google.gson.JsonObject> = throw NotImplementedError()
+
         override suspend fun deleteSession(sessionId: String): NetworkResponse<com.google.gson.JsonObject, com.google.gson.JsonObject> =
             throw NotImplementedError()
     }
