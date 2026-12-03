@@ -948,6 +948,22 @@ object EkaScribe {
             else requireRepository().suggestDoctors(name.trim(), specialization)
         }
 
+    /**
+     * The doctor's usual values for a coded entry, as web's "Suggested values" on a medicine row:
+     * `POST voice/api/v1/memory/suggest`. For a medication ([conceptType] "medication", [id] its
+     * medication_id) the keys are the row's columns (dosage, frequency, duration, timing, ...).
+     * [contextIds] are the other medication ids in the table, [diagnosisIds] the note's diagnoses.
+     */
+    suspend fun suggestValues(
+        conceptType: String,
+        id: String,
+        contextIds: List<String> = emptyList(),
+        diagnosisIds: List<String> = emptyList(),
+    ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
+        if (id.isBlank()) Result.success(emptyMap())
+        else requireRepository().suggestValues(conceptType, id, contextIds, diagnosisIds)
+    }
+
     // ---- Pre-recorded audio file processing ----
 
     /**

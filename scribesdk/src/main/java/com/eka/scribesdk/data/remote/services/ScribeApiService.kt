@@ -115,6 +115,13 @@ internal interface ScribeApiService {
         @Query("specialization") specialization: String? = null
     ): NetworkResponse<JsonObject, JsonObject>
 
+    /**
+     * The doctor's usual values for a concept (`{"sig": {...}, "medications": [...]}`), as web's
+     * "Suggested values": body `{concept_type, id, context_ids?, diagnosis_ids?}`.
+     */
+    @POST("voice/api/v1/memory/suggest")
+    suspend fun memorySuggest(@Body body: JsonObject): NetworkResponse<JsonObject, JsonObject>
+
     /** Deletes the session and its output on the server (same as deleteSession in the web SDK). */
     @DELETE("voice/api/v2/transaction/{session_id}")
     suspend fun deleteSession(

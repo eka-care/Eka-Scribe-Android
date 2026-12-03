@@ -497,6 +497,40 @@ internal class ScribeRepository(
         }
     }
 
+    suspend fun suggestValues(
+        conceptType: String,
+        id: String,
+        contextIds: List<String>,
+        diagnosisIds: List<String>,
+    ): Result<Map<String, String>> {
+        return try {
+            val body = JsonObject().apply {
+                addProperty("concept_type", conceptType)
+                addProperty("id", id)
+                if (contextIds.isNotEmpty()) add("context_ids", com.google.gson.JsonArray().apply { contextIds.forEach { add(it) } })
+                if (diagnosisIds.isNotEmpty()) add("diagnosis_ids", com.google.gson.JsonArray().apply { diagnosisIds.forEach { add(it) } })
+            }
+            when (val response = apiService.memorySuggest(body)) {
+                is NetworkResponse.Success -> {
+                    val sig = response.body.get("sig")?.takeIf { it.isJsonObject }?.asJsonObject
+                        ?: response.body.getAsJsonObject("data")?.get("sig")?.takeIf { it.isJsonObject }?.asJsonObject
+                    // Only plain values are suggestions (web drops objects, nulls and blanks)
+                    val values = sig?.entrySet()?.mapNotNull { (key, value) ->
+                        val text = value.takeIf { it.isJsonPrimitive }?.asJsonPrimitive
+                            ?.takeUnless { it.isBoolean }?.asString?.trim()
+                        text?.takeIf { it.isNotEmpty() }?.let { key to it }
+                    }?.toMap().orEmpty()
+                    Result.success(values)
+                }
+                is NetworkResponse.ServerError -> Result.failure(Exception("Suggested values failed: HTTP ${response.code}"))
+                is NetworkResponse.NetworkError -> Result.failure(response.error)
+                is NetworkResponse.UnknownError -> Result.failure(response.error)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteSession(sessionId: String): Result<Unit> {
         return try {
             when (val response = apiService.deleteSession(sessionId)) {
