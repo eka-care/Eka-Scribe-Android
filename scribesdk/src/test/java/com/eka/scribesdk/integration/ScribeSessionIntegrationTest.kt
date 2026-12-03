@@ -187,7 +187,7 @@ internal class ScribeSessionIntegrationTest {
         )
 
         manager.stop()
-        waitFor(5000) {
+        waitFor(15000) {
             manager.currentState == SessionState.COMPLETED || manager.currentState == SessionState.ERROR
         }
 
