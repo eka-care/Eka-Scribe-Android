@@ -11,6 +11,10 @@ import com.eka.scribesdk.api.models.TemplateItem
 import com.eka.scribesdk.api.models.UserConfigs
 import com.eka.scribesdk.common.logging.Logger
 import com.google.gson.JsonObject
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import com.eka.scribesdk.data.remote.JsonPatch
 import com.eka.scribesdk.data.remote.models.requests.SessionContextRequest
 import com.eka.scribesdk.data.remote.models.requests.UpdateSessionRequest
@@ -49,6 +53,8 @@ internal class ScribeRepository(
     private val sessionsTemplateProcessor: SessionsTemplateProcessor? = null,
     /** Get Session Details (patient, context) for Sessions API sessions. */
     private val sessionsApiService: SessionsApiService? = null,
+    /** Streams the note agent without the shared client's body logging. */
+    private val agentStreamClient: com.eka.scribesdk.data.remote.AgentStreamClient? = null,
 ) {
     companion object {
         private const val TAG = "ScribeRepository"
@@ -414,10 +420,15 @@ internal class ScribeRepository(
      * `sections`), as ekascribe-web's agent run: STATE_SNAPSHOT replaces the state, STATE_DELTA
      * patches it, RUN_FINISHED ends it, RUN_ERROR fails it.
      */
-    suspend fun runNoteAgent(sessionId: String, templateId: String, documentId: String?): Result<JsonObject> {
-        val service = sessionsApiService
-            ?: return Result.failure(UnsupportedOperationException("The note agent needs the Sessions API"))
-        return try {
+    suspend fun runNoteAgent(
+        sessionId: String,
+        templateId: String,
+        documentId: String?,
+        onState: ((JsonObject) -> Unit)? = null,
+    ): Result<JsonObject> = withContext(Dispatchers.IO) {
+        val client = agentStreamClient
+            ?: return@withContext Result.failure(UnsupportedOperationException("The note agent needs the Sessions API"))
+        try {
             val body = JsonObject().apply {
                 addProperty("thread_id", sessionId)
                 addProperty("run_id", java.util.UUID.randomUUID().toString())
@@ -426,46 +437,57 @@ internal class ScribeRepository(
                 add("tools", com.google.gson.JsonArray())
                 add("context", com.google.gson.JsonArray())
                 add("forwarded_props", JsonObject())
+            }.toString()
+            var response = client.open(templateId, documentId, body)
+            if (response.code == 401) {
+                // An expired token: one call through the shared client refreshes it, then retry once
+                response.close()
+                runCatching { sessionsApiService?.listSessionDocuments(sessionId) }
+                response = client.open(templateId, documentId, body)
             }
-            val response = service.runAgent(templateId, documentId, body, "text/event-stream", "ag-ui")
-            if (!response.isSuccessful) {
-                val detail = runCatching { response.errorBody()?.string()?.take(300) }.getOrNull().orEmpty()
-                return Result.failure(Exception("Note agent failed: HTTP ${response.code()} $detail".trim()))
-            }
-            val stream = response.body() ?: return Result.failure(Exception("Note agent sent no body"))
-            var state = JsonObject()
-            var finished = false
-            stream.use { body ->
-                val source = body.source()
+            response.use { res ->
+                if (!res.isSuccessful) {
+                    val detail = runCatching { res.body?.string()?.take(300) }.getOrNull().orEmpty()
+                    return@withContext Result.failure(Exception("Note agent failed: HTTP ${res.code} $detail".trim()))
+                }
+                val source = res.body?.source() ?: return@withContext Result.failure(Exception("Note agent sent no body"))
+                var state = JsonObject()
+                var finished = false
                 val data = StringBuilder()
                 fun event(): String? = data.toString().takeIf { it.isNotBlank() }.also { data.setLength(0) }
+                fun handle(payload: String): Result<JsonObject>? {
+                    val ev = runCatching { com.google.gson.JsonParser.parseString(payload).asJsonObject }.getOrNull() ?: return null
+                    when (ev.get("type")?.takeIf { it.isJsonPrimitive }?.asString) {
+                        "STATE_SNAPSHOT" -> ev.get("snapshot")?.takeIf { it.isJsonObject }?.let {
+                            state = it.asJsonObject.deepCopy(); onState?.invoke(state)
+                        }
+                        "STATE_DELTA" -> ev.get("delta")?.takeIf { it.isJsonArray }?.let {
+                            state = JsonPatch.apply(state, it.asJsonArray); onState?.invoke(state)
+                        }
+                        "RUN_FINISHED" -> finished = true
+                        "RUN_ERROR" -> return Result.failure(
+                            Exception("Note agent error: " + (ev.get("message")?.takeIf { it.isJsonPrimitive }?.asString ?: "unknown"))
+                        )
+                    }
+                    return null
+                }
                 while (!finished) {
+                    coroutineContext.ensureActive()
                     val line = source.readUtf8Line() ?: break
                     if (line.isEmpty()) {
-                        val payload = event() ?: continue
-                        val ev = runCatching { com.google.gson.JsonParser.parseString(payload).asJsonObject }.getOrNull() ?: continue
-                        when (ev.get("type")?.takeIf { it.isJsonPrimitive }?.asString) {
-                            "STATE_SNAPSHOT" -> ev.get("snapshot")?.takeIf { it.isJsonObject }?.let { state = it.asJsonObject.deepCopy() }
-                            "STATE_DELTA" -> ev.get("delta")?.takeIf { it.isJsonArray }?.let { state = JsonPatch.apply(state, it.asJsonArray) }
-                            "RUN_FINISHED" -> finished = true
-                            "RUN_ERROR" -> return Result.failure(
-                                Exception("Note agent error: " + (ev.get("message")?.takeIf { it.isJsonPrimitive }?.asString ?: "unknown"))
-                            )
-                        }
+                        event()?.let { payload -> handle(payload)?.let { return@withContext it } }
                     } else if (line.startsWith("data:")) {
                         if (data.isNotEmpty()) data.append('\n')
                         data.append(line.removePrefix("data:").trimStart())
                     }
                 }
                 // A stream that closes without a final blank line still carries its last event
-                event()?.let { payload ->
-                    runCatching { com.google.gson.JsonParser.parseString(payload).asJsonObject }.getOrNull()?.let { ev ->
-                        if (ev.get("type")?.asString == "RUN_FINISHED") finished = true
-                    }
-                }
+                event()?.let { payload -> handle(payload)?.let { return@withContext it } }
+                if (finished) Result.success(state)
+                else Result.failure(Exception("Note agent stream closed before RUN_FINISHED"))
             }
-            if (finished) Result.success(state)
-            else Result.failure(Exception("Note agent stream closed before RUN_FINISHED"))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }

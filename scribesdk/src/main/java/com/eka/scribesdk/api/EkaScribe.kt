@@ -313,6 +313,11 @@ object EkaScribe {
         scribeRepository = ScribeRepository(
             apiService = developerApiService,
             logger = logger,
+            agentStreamClient = com.eka.scribesdk.data.remote.AgentStreamClient(
+                baseUrl = config.environment.developerUrl,
+                headers = { enrichedHeaders },
+                accessToken = { runCatching { config.networkConfig.tokenStorage.getAccessToken() }.getOrNull() },
+            ),
             sessionsResultFetcher = sessionsResultFetcher,
             sessionApiRouter = SessionApiRouter(
                 sessionsApiEnabled = config.useSessionsApi,
@@ -933,10 +938,16 @@ object EkaScribe {
      * the run's final state as JSON; its `sections` (web's Section shape) are the note. The caller
      * saves it (markdown and TipTap), as web does. [documentId] is the note to (re)generate.
      */
-    suspend fun runNoteAgent(sessionId: String, templateId: String, documentId: String?): Result<String> =
-        withContext(Dispatchers.IO) {
-            requireRepository().runNoteAgent(sessionId, templateId, documentId).map { it.toString() }
-        }
+    suspend fun runNoteAgent(
+        sessionId: String,
+        templateId: String,
+        documentId: String?,
+        /** The run's state (JSON) after each event, while it writes: draw the sections as they come. */
+        onProgress: ((String) -> Unit)? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        requireRepository().runNoteAgent(sessionId, templateId, documentId, onProgress?.let { cb -> { state -> cb(state.toString()) } })
+            .map { it.toString() }
+    }
 
     /**
      * Doctors to refer a patient to, by name (and optionally specialization), as web and the iOS

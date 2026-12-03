@@ -238,14 +238,6 @@ internal class SessionsChunkUploaderTest {
         override suspend fun upsertDocument(request: JsonObject) = error("not used")
         override suspend fun saveTiptapDocument(tiptapJson: String, request: JsonObject) = error("not used")
         override suspend fun getDocument(documentId: String) = error("not used")
-        override suspend fun runAgent(
-            templateId: String,
-            documentId: String?,
-            body: com.google.gson.JsonObject,
-            accept: String,
-            protocol: String,
-        ): retrofit2.Response<okhttp3.ResponseBody> = error("not used")
-
         override suspend fun listSessionDocuments(sessionId: String) = error("not used")
         override suspend fun processTemplate(sessionId: String, templateId: String) = error("not used")
         override suspend fun getSessionAudio(sessionId: String) = error("not used")

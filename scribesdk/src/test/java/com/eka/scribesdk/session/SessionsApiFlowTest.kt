@@ -139,14 +139,6 @@ internal class SessionsApiFlowTest {
         override suspend fun getDocument(documentId: String) =
             getDocumentResponse!!.also { getDocumentCalls += documentId }
 
-        override suspend fun runAgent(
-            templateId: String,
-            documentId: String?,
-            body: com.google.gson.JsonObject,
-            accept: String,
-            protocol: String,
-        ): retrofit2.Response<okhttp3.ResponseBody> = error("not used")
-
         override suspend fun listSessionDocuments(sessionId: String) =
             documentsResponse ?: error("documents call failed")
 

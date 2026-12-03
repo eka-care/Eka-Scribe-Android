@@ -12,10 +12,7 @@ import com.eka.scribesdk.data.remote.models.responses.UploadAudioResponse
 import com.google.gson.JsonObject
 import com.haroldadmin.cnradapter.NetworkResponse
 import okhttp3.RequestBody
-import okhttp3.ResponseBody
 import retrofit2.Response
-import retrofit2.http.Header
-import retrofit2.http.Streaming
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.PATCH
@@ -89,21 +86,6 @@ internal interface SessionsApiService {
      * renames included), which [getSession] does not return. Used only for note titles; content
      * still comes from [getSession]. Spec: developer.eka.care/ekascribe/api-reference/openapi.yaml
      */
-    /**
-     * Runs a template's AG-UI agent for the session (`thread_id` = session id), as ekascribe-web
-     * does after recording: the response is a `text/event-stream` of AG-UI events whose state
-     * ends with the note's sections. [documentId] targets the note to (re)generate.
-     */
-    @Streaming
-    @POST("voice/v1/scribe/agent/runs/{template_id}")
-    suspend fun runAgent(
-        @Path("template_id") templateId: String,
-        @Query("document_id") documentId: String?,
-        @Body body: JsonObject,
-        @Header("Accept") accept: String,
-        @Header("x-protocol") protocol: String,
-    ): Response<ResponseBody>
-
     @GET("voice/api/v1/sessions/{session_id}")
     suspend fun listSessionDocuments(
         @Path("session_id") sessionId: String
