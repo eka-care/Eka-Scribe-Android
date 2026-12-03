@@ -572,6 +572,14 @@ internal class ScribeRepositoryApiIntegrationTest {
             NetworkResponse.NetworkError(IOException("Not configured"))
         val deleteCalls = mutableListOf<String>()
 
+        override suspend fun memorySuggest(body: com.google.gson.JsonObject): com.haroldadmin.cnradapter.NetworkResponse<com.google.gson.JsonObject, com.google.gson.JsonObject> =
+            error("not used")
+
+        override suspend fun suggestDoctors(
+            name: String,
+            specialization: String?
+        ): NetworkResponse<com.google.gson.JsonObject, com.google.gson.JsonObject> = throw NotImplementedError()
+
         override suspend fun deleteSession(sessionId: String): NetworkResponse<JsonObject, JsonObject> {
             deleteCalls += sessionId
             return deleteResponse

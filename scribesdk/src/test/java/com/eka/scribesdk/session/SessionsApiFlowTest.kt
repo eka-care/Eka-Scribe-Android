@@ -2,9 +2,13 @@ package com.eka.scribesdk.session
 
 import com.eka.scribesdk.api.models.OutputTemplate
 import com.eka.scribesdk.api.models.PatientDetail
+import com.eka.scribesdk.api.models.PublishException
+import com.eka.scribesdk.api.models.PublishFailureReason
+import com.eka.scribesdk.api.models.PublishDocumentType
 import com.eka.scribesdk.api.models.PublishState
 import com.eka.scribesdk.api.models.SessionConfig
 import com.eka.scribesdk.api.models.SessionEvent
+import com.eka.scribesdk.api.models.EventType
 import com.eka.scribesdk.api.models.SessionEventName
 import com.eka.scribesdk.api.models.SessionAudioUnavailableException
 import com.eka.scribesdk.api.models.SessionData
@@ -140,9 +144,28 @@ internal class SessionsApiFlowTest {
 
         var publishResponse: NetworkResponse<JsonObject, SessionsErrorResponse>? = null
         val publishCalls = mutableListOf<Pair<String, String>>()
+        val publishBodies = mutableListOf<JsonObject>()
 
         override suspend fun publishDocument(sessionId: String, documentId: String, request: JsonObject) =
-            publishResponse!!.also { publishCalls += sessionId to documentId }
+            publishResponse!!.also {
+                publishCalls += sessionId to documentId
+                publishBodies += request
+            }
+
+        /** Answered in order; the last one repeats. */
+        val vaultFormResponses = ArrayDeque<NetworkResponse<JsonObject, SessionsErrorResponse>>()
+        var vaultFormCalls = 0
+        val vaultFormTypes = mutableListOf<String?>()
+
+        override suspend fun getVaultUploadForm(
+            sessionId: String,
+            documentId: String,
+            publishDocumentType: String?
+        ): NetworkResponse<JsonObject, SessionsErrorResponse> {
+            vaultFormCalls++
+            vaultFormTypes += publishDocumentType
+            return if (vaultFormResponses.size > 1) vaultFormResponses.removeFirst() else vaultFormResponses.first()
+        }
 
         override suspend fun getSession(sessionId: String): NetworkResponse<GetSessionResponse, SessionsErrorResponse> {
             getCalls++
@@ -925,15 +948,47 @@ internal class SessionsApiFlowTest {
             DocumentEnvelopeResponse("success", DocumentEnvelopeResponse.DocumentData("doc-1", SESSION_ID, "success", url))
         )
 
-    private fun publishedDocOk() = netSuccess<DocumentEnvelopeResponse, SessionsErrorResponse>(
-        DocumentEnvelopeResponse(
-            "success",
-            DocumentEnvelopeResponse.DocumentData(
-                "doc-1", SESSION_ID, "success", "https://s3.example/put",
-                publish = JsonParser.parseString("""{"emr_webhook": {"status": "success"}}""").asJsonObject
+    private fun publishedDocOk(webhook: String = """{"status": "success"}""") =
+        netSuccess<DocumentEnvelopeResponse, SessionsErrorResponse>(
+            DocumentEnvelopeResponse(
+                "success",
+                DocumentEnvelopeResponse.DocumentData(
+                    "doc-1", SESSION_ID, "success", "https://s3.example/put",
+                    publish = JsonParser.parseString("""{"emr_webhook": $webhook}""").asJsonObject
+                )
             )
         )
-    )
+
+    @Test
+    fun `unpublishing for an edit keeps the last publish time, as web does`() = runTest {
+        val api = FakeSessionsApi().apply {
+            upsertResponse = publishedDocOk("""{"status": "success", "updated_at": 1762165140}""")
+        }
+        val writer = SessionsDocumentWriter(api, NoOpLogger()) { _, _ -> true }
+
+        writer.save(SESSION_ID, listOf(SessionData(templateId = "t1", documentId = "doc-1", data = "SGVsbG8="))).getOrThrow()
+
+        val webhook = api.upsertBodies[1]["publish"].asJsonObject["emr_webhook"].asJsonObject
+        assertEquals("unpublished", webhook["status"].asString)
+        assertEquals(1762165140L, webhook["published_at"].asLong)
+    }
+
+    @Test
+    fun `last publish time comes from updated_at when published and published_at after an edit`() {
+        val published = SessionsDocumentWriter.parsePublishStatus(
+            JsonParser.parseString("""{"emr_webhook": {"status": "success", "updated_at": 1762165140}}""").asJsonObject
+        )
+        assertEquals(1762165140_000L, published.lastPublishedAtMs)
+
+        val edited = SessionsDocumentWriter.parsePublishStatus(
+            JsonParser.parseString("""{"emr_webhook": {"status": "unpublished", "updated_at": 1762169999, "published_at": 1762165140}}""").asJsonObject
+        )
+        assertEquals(PublishState.NOT_PUBLISHED, edited.state)
+        assertEquals(1762169999_000L, edited.updatedAtMs)
+        assertEquals(1762165140_000L, edited.lastPublishedAtMs)
+
+        assertNull(SessionsDocumentWriter.parsePublishStatus(null).lastPublishedAtMs)
+    }
 
     // ---- context (typed on the web's Context tab) ----
 
@@ -1292,34 +1347,267 @@ internal class SessionsApiFlowTest {
         )
     )
 
-    private fun writer(api: FakeSessionsApi) = SessionsDocumentWriter(api, NoOpLogger()) { _, _ -> true }
+    /** One S3 POST the writer made: url, signed fields, PDF bytes. */
+    private data class PdfPost(val url: String, val fields: Map<String, String>, val pdf: ByteArray)
+
+    private val sectionsJson = """[
+        {"key": "rx", "display_name": "Medications", "kind": "MEDICATION_TABLE", "order": 0,
+         "status": {"state": "ready", "error": null}, "edited_by_user": true,
+         "payload": {"headers": [], "rows": [{"drug_name": "Dolo 650"}], "ai_suggestions": [{"drug_name": "X"}]}},
+        {"key": "narrative", "display_name": "Additional notes", "kind": "NARRATIVE", "order": 1,
+         "status": {"state": "ready", "error": null}, "edited_by_user": true, "payload": {"markdown": "Rest"}}
+    ]"""
+    private val pdf = "%PDF-1.4 test".toByteArray()
+
+    private fun vaultForm(url: String = "https://s3/upload") = netSuccess<JsonObject, SessionsErrorResponse>(
+        JsonParser.parseString(
+            """{"status": "success", "data": {"upload": {"url": "$url", "fields": {"key": "doc.pdf", "policy": "p"}}}}"""
+        ).asJsonObject
+    )
+
+    private fun publishApi(vararg forms: NetworkResponse<JsonObject, SessionsErrorResponse> = arrayOf(vaultForm())) =
+        FakeSessionsApi().apply {
+            publishResponse = netSuccess(
+                JsonParser.parseString("""{"data": {"publish": {"emr_webhook": {"status": "success", "updated_at": 1762165140}}}}""").asJsonObject
+            )
+            vaultFormResponses.addAll(forms)
+        }
+
+    private fun writer(
+        api: FakeSessionsApi,
+        posts: MutableList<PdfPost> = mutableListOf(),
+        events: MutableList<SessionEvent> = mutableListOf(),
+        s3Status: (attempt: Int) -> Int = { 204 }
+    ) = SessionsDocumentWriter(
+        api,
+        NoOpLogger(),
+        onEvent = { events += it },
+        postPdf = { url, fields, bytes -> posts += PdfPost(url, fields, bytes); s3Status(posts.size) }
+    ) { _, _ -> true }
 
     @Test
-    fun `publish calls the publish endpoint and reads the state from the response`() = runTest {
+    fun `publish sends requested and success events`() = runTest {
+        val events = mutableListOf<SessionEvent>()
+
+        writer(publishApi(), events = events).publish(SESSION_ID, "doc-1", sectionsJson, pdf).getOrThrow()
+
+        assertEquals(listOf(SessionEventName.PUBLISH_REQUESTED, SessionEventName.PUBLISH_SUCCESS), events.map { it.eventName })
+        assertTrue(events.all { it.sessionId == SESSION_ID && it.metadata["document_id"] == "doc-1" })
+        assertEquals(EventType.SUCCESS, events.last().eventType)
+        assertEquals("2", events.last().metadata["section_count"])
+    }
+
+    @Test
+    fun `a rejected publish sends a failed event with the reason and status`() = runTest {
+        val api = publishApi().apply { publishResponse = netServerError("boom", 500) }
+        val events = mutableListOf<SessionEvent>()
+
+        writer(api, events = events).publish(SESSION_ID, "doc-1", sectionsJson, pdf)
+
+        val failed = events.single { it.eventName == SessionEventName.PUBLISH_FAILED }
+        assertEquals("PUBLISH_REJECTED", failed.metadata["reason"])
+        assertEquals("500", failed.metadata["status_code"])
+    }
+
+    @Test
+    fun `a pdf upload failure sends a failed event`() = runTest {
+        val events = mutableListOf<SessionEvent>()
+
+        writer(publishApi(), events = events, s3Status = { 500 }).publish(SESSION_ID, "doc-1", sectionsJson, pdf)
+
+        assertEquals("PDF_UPLOAD_REJECTED", events.single { it.eventName == SessionEventName.PUBLISH_FAILED }.metadata["reason"])
+    }
+
+    @Test
+    fun `a blocked publish sends a blocked event and no request`() = runTest {
+        val api = publishApi()
+        val events = mutableListOf<SessionEvent>()
+
+        writer(api, events = events).publish(SESSION_ID, "doc-1", "[]", pdf)
+
+        assertEquals(listOf(SessionEventName.PUBLISH_REQUESTED, SessionEventName.PUBLISH_BLOCKED), events.map { it.eventName })
+        assertEquals("NO_SECTIONS", events.last().metadata["reason"])
+        assertTrue(api.publishCalls.isEmpty())
+    }
+
+    @Test
+    fun `an expired vault form sends an event`() = runTest {
+        val events = mutableListOf<SessionEvent>()
+
+        writer(publishApi(vaultForm("https://s3/old"), vaultForm("https://s3/new")), events = events, s3Status = { if (it == 1) 403 else 204 })
+            .publish(SESSION_ID, "doc-1", sectionsJson, pdf).getOrThrow()
+
+        assertTrue(events.any { it.eventName == SessionEventName.PUBLISH_VAULT_FORM_EXPIRED })
+    }
+
+    private fun Result<*>.failureReason() = (exceptionOrNull() as? PublishException)?.reason
+
+    @Test
+    fun `publish sends the sections and uploads the pdf to the vault form`() = runTest {
+        val api = publishApi()
+        val posts = mutableListOf<PdfPost>()
+
+        val status = writer(api, posts).publish(SESSION_ID, "doc-1", sectionsJson, pdf).getOrThrow()
+
+        assertEquals(listOf(SESSION_ID to "doc-1"), api.publishCalls)
+        val sent = api.publishBodies.single()["sections"].asJsonArray
+        assertEquals(2, sent.size())
+        assertEquals("MEDICATION_TABLE", sent[0].asJsonObject["kind"].asString)
+        assertEquals("Dolo 650", sent[0].asJsonObject["payload"].asJsonObject["rows"].asJsonArray[0].asJsonObject["drug_name"].asString)
+        val post = posts.single()
+        assertEquals("https://s3/upload", post.url)
+        assertEquals(listOf("key", "policy"), post.fields.keys.toList())
+        assertTrue(post.pdf.contentEquals(pdf))
+        assertEquals(PublishState.PUBLISHED, status.state)
+        assertEquals(1762165140_000L, status.updatedAtMs)
+    }
+
+    @Test
+    fun `publish sends the document type in the body and on the vault form, as web does`() = runTest {
+        val api = publishApi()
+
+        val status = writer(api).publish(SESSION_ID, "doc-1", sectionsJson, pdf, PublishDocumentType.DISCHARGE_SUMMARY).getOrThrow()
+
+        assertEquals("discharge_summary", api.publishBodies.single()["publish_document_type"].asString)
+        assertEquals(listOf<String?>("discharge_summary"), api.vaultFormTypes)
+        assertEquals(PublishDocumentType.DISCHARGE_SUMMARY, status.documentType)
+    }
+
+    @Test
+    fun `without a document type nothing is sent and the server decides`() = runTest {
+        val api = publishApi()
+
+        writer(api).publish(SESSION_ID, "doc-1", sectionsJson, pdf).getOrThrow()
+
+        assertNull(api.publishBodies.single()["publish_document_type"])
+        assertEquals(listOf<String?>(null), api.vaultFormTypes)
+    }
+
+    @Test
+    fun `publishStatus reads the type the note was filed as`() = runTest {
         val api = FakeSessionsApi().apply {
-            publishResponse = netSuccess(
-                JsonParser.parseString(
-                    """{"data": {"publish": {"emr_webhook": {"status": "success", "updated_at": 1762165140}}}}"""
-                ).asJsonObject
+            getDocumentResponse = netSuccess(
+                DocumentEnvelopeResponse(
+                    "success",
+                    DocumentEnvelopeResponse.DocumentData(
+                        "doc-1", SESSION_ID, "success", null,
+                        publish = JsonParser.parseString("""{"emr_webhook": {"status": "success"}}""").asJsonObject,
+                        publishDocumentType = "lab_report"
+                    )
+                )
             )
         }
 
-        val status = writer(api).publish(SESSION_ID, "doc-1").getOrThrow()
+        assertEquals(PublishDocumentType.LAB_REPORT, writer(api).publishStatus("doc-1").getOrThrow().documentType)
+    }
 
-        assertEquals(listOf(SESSION_ID to "doc-1"), api.publishCalls)
-        assertEquals(PublishState.PUBLISHED, status.state)
-        assertEquals(1762165140_000L, status.updatedAtMs)
+    @Test
+    fun `publish drops ai suggestions from the sections, as the web does`() = runTest {
+        val api = publishApi()
+
+        writer(api).publish(SESSION_ID, "doc-1", sectionsJson, pdf).getOrThrow()
+
+        val payload = api.publishBodies.single()["sections"].asJsonArray[0].asJsonObject["payload"].asJsonObject
+        assertNull(payload["ai_suggestions"])
+        assertTrue(payload.has("rows"))
+    }
+
+    @Test
+    fun `publish without sections is blocked before any call`() = runTest {
+        val api = publishApi()
+        val posts = mutableListOf<PdfPost>()
+
+        listOf("[]", "", "not json", "{}").forEach { json ->
+            val result = writer(api, posts).publish(SESSION_ID, "doc-1", json, pdf)
+            assertEquals(json, PublishFailureReason.NO_SECTIONS, result.failureReason())
+        }
+        assertTrue(api.publishCalls.isEmpty())
+        assertEquals(0, api.vaultFormCalls)
+        assertTrue(posts.isEmpty())
+    }
+
+    @Test
+    fun `publish with an empty pdf is blocked`() = runTest {
+        val api = publishApi()
+
+        val result = writer(api).publish(SESSION_ID, "doc-1", sectionsJson, ByteArray(0))
+
+        assertEquals(PublishFailureReason.PDF_GENERATION_FAILED, result.failureReason())
+        assertTrue(api.publishCalls.isEmpty())
+    }
+
+    @Test
+    fun `publish rejected by the server is a publish failure`() = runTest {
+        val api = publishApi().apply { publishResponse = netServerError("sections invalid", 400) }
+
+        val result = writer(api).publish(SESSION_ID, "doc-1", sectionsJson, pdf)
+
+        assertEquals(PublishFailureReason.PUBLISH_REJECTED, result.failureReason())
         assertTrue(api.getDocumentCalls.isEmpty())
     }
 
     @Test
+    fun `publish that cannot reach the server is a network failure`() = runTest {
+        val api = publishApi().apply { publishResponse = NetworkResponse.NetworkError(IOException("offline")) }
+
+        assertEquals(
+            PublishFailureReason.NETWORK_ERROR,
+            writer(api).publish(SESSION_ID, "doc-1", sectionsJson, pdf).failureReason()
+        )
+    }
+
+    @Test
+    fun `publish fails when the vault form can't be fetched`() = runTest {
+        val api = publishApi(netServerError("no vault doc", 404))
+        val posts = mutableListOf<PdfPost>()
+
+        val result = writer(api, posts).publish(SESSION_ID, "doc-1", sectionsJson, pdf)
+
+        assertEquals(PublishFailureReason.PDF_UPLOAD_REJECTED, result.failureReason())
+        assertTrue(posts.isEmpty())
+    }
+
+    @Test
+    fun `publish fails when s3 rejects the pdf`() = runTest {
+        val api = publishApi()
+
+        val result = writer(api, s3Status = { 500 }).publish(SESSION_ID, "doc-1", sectionsJson, pdf)
+
+        assertEquals(PublishFailureReason.PDF_UPLOAD_REJECTED, result.failureReason())
+    }
+
+    @Test
+    fun `an expired vault form is fetched again once`() = runTest {
+        val api = publishApi(vaultForm("https://s3/old"), vaultForm("https://s3/new"))
+        val posts = mutableListOf<PdfPost>()
+
+        val status = writer(api, posts, s3Status = { attempt -> if (attempt == 1) 403 else 204 })
+            .publish(SESSION_ID, "doc-1", sectionsJson, pdf).getOrThrow()
+
+        assertEquals(listOf("https://s3/old", "https://s3/new"), posts.map { it.url })
+        assertEquals(2, api.vaultFormCalls)
+        assertEquals(PublishState.PUBLISHED, status.state)
+    }
+
+    @Test
+    fun `a second expired form is not retried again`() = runTest {
+        val api = publishApi()
+        val posts = mutableListOf<PdfPost>()
+
+        val result = writer(api, posts, s3Status = { 403 }).publish(SESSION_ID, "doc-1", sectionsJson, pdf)
+
+        assertEquals(2, posts.size)
+        assertEquals(PublishFailureReason.PDF_UPLOAD_REJECTED, result.failureReason())
+    }
+
+    @Test
     fun `publish reads the state back when the response has none`() = runTest {
-        val api = FakeSessionsApi().apply {
+        val api = publishApi().apply {
             publishResponse = netSuccess(JsonObject())
             getDocumentResponse = docWithPublish("""{"emr_webhook": {"status": "success", "updated_at": 1762165140123}}""")
         }
 
-        val status = writer(api).publish(SESSION_ID, "doc-1").getOrThrow()
+        val status = writer(api).publish(SESSION_ID, "doc-1", sectionsJson, pdf).getOrThrow()
 
         assertEquals(listOf("doc-1"), api.getDocumentCalls)
         assertEquals(PublishState.PUBLISHED, status.state)
@@ -1327,23 +1615,28 @@ internal class SessionsApiFlowTest {
     }
 
     @Test
-    fun `accepted publish that is not confirmed yet is in progress`() = runTest {
-        val api = FakeSessionsApi().apply {
-            publishResponse = netSuccess(JsonObject())
+    fun `a 202 with an empty body is accepted and in progress until the EMR confirms`() = runTest {
+        val api = publishApi().apply {
+            publishResponse = NetworkResponse.UnknownError(
+                IllegalStateException("empty body"),
+                Response.success<Any>(202, null as Any?)
+            )
             getDocumentResponse = docWithPublish(null)
         }
 
-        assertEquals(PublishState.IN_PROGRESS, writer(api).publish(SESSION_ID, "doc-1").getOrThrow().state)
+        val status = writer(api).publish(SESSION_ID, "doc-1", sectionsJson, pdf).getOrThrow()
+
+        assertEquals(PublishState.IN_PROGRESS, status.state)
     }
 
     @Test
-    fun `publish server error is a failure`() = runTest {
-        val api = FakeSessionsApi().apply { publishResponse = netServerError("EMR not configured", 400) }
-
-        val result = writer(api).publish(SESSION_ID, "doc-1")
-
-        assertTrue(result.isFailure)
-        assertTrue(api.getDocumentCalls.isEmpty())
+    fun `vault form parsing keeps the field order and needs a url`() {
+        val form = SessionsDocumentWriter.parseVaultUploadForm(
+            JsonParser.parseString("""{"data": {"upload": {"url": "u", "fields": {"b": "1", "a": "2", "Content-Type": "application/pdf"}}}}""").asJsonObject
+        )!!
+        assertEquals(listOf("b", "a", "Content-Type"), form.fields.keys.toList())
+        assertNull(SessionsDocumentWriter.parseVaultUploadForm(JsonParser.parseString("""{"data": {"upload": {"fields": {}}}}""").asJsonObject))
+        assertNull(SessionsDocumentWriter.parseVaultUploadForm(JsonObject()))
     }
 
     @Test

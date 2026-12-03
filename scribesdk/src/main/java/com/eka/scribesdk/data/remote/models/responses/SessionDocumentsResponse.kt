@@ -5,6 +5,7 @@ import com.eka.scribesdk.api.models.SessionPatient
 import com.eka.scribesdk.api.models.SessionDetails
 import com.eka.scribesdk.api.models.SessionAttachment
 import com.eka.scribesdk.api.models.LinkedSession
+import com.eka.scribesdk.api.models.SessionDocumentInfo
 
 /**
  * document_id -> document_name from "List Session Documents"
@@ -58,7 +59,9 @@ internal fun JsonObject.toSessionDetails(sessionId: String): SessionDetails {
     val patient = data.get("patient_details")?.takeIf { it.isJsonObject }?.asJsonObject?.let { p ->
         val oid = p.primitiveString("oid")?.takeIf { it.isNotBlank() }
         val name = (p.primitiveString("name") ?: p.primitiveString("username"))?.takeIf { it.isNotBlank() }
-        if (oid == null && name == null) null else SessionPatient(oid = oid, name = name)
+        val age = p.primitiveString("age")?.takeIf { it.isNotBlank() }
+        val gender = (p.primitiveString("gender") ?: p.primitiveString("biologicalSex"))?.takeIf { it.isNotBlank() }
+        if (oid == null && name == null) null else SessionPatient(oid = oid, name = name, age = age, gender = gender)
     }
     val context = data.get("context")?.takeIf { it.isJsonObject }?.asJsonObject
     val linked = context?.get("past_sessions")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { element ->
@@ -78,7 +81,28 @@ internal fun JsonObject.toSessionDetails(sessionId: String): SessionDetails {
         val id = o.primitiveString("id") ?: return@mapNotNull null
         SessionAttachment(documentId = id, patientOid = o.primitiveString("patient_oid") ?: o.primitiveString("patient_id"))
     }.orEmpty()
-    return SessionDetails(sessionId = sessionId, patient = patient, linkedSessions = linked, attachments = attachments)
+    // The session's created_at (epoch seconds), else its first document's
+    val createdAtSec = data.get("created_at")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asDouble?.toLong()
+        ?: toDocumentCreatedAt().values.minOrNull()
+    val documents = data.get("documents")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { element ->
+        val d = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+        val id = d.primitiveString("document_id") ?: return@mapNotNull null
+        SessionDocumentInfo(
+            documentId = id,
+            templateId = d.primitiveString("template_id"),
+            name = d.primitiveString("document_name"),
+            documentType = d.primitiveString("document_type"),
+            status = d.primitiveString("status"),
+        )
+    }.orEmpty()
+    return SessionDetails(
+        sessionId = sessionId,
+        patient = patient,
+        linkedSessions = linked,
+        attachments = attachments,
+        createdAtMs = createdAtSec?.let { it * 1000 },
+        documents = documents,
+    )
 }
 
 private fun JsonObject.primitiveString(key: String): String? =

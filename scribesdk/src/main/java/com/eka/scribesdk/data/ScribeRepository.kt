@@ -1,5 +1,6 @@
 package com.eka.scribesdk.data
 
+import com.eka.scribesdk.api.models.DoctorSuggestion
 import com.eka.scribesdk.api.models.PublishStatus
 import com.eka.scribesdk.api.models.ScribeHistoryItem
 import com.eka.scribesdk.api.models.SelectedUserPreferences
@@ -9,6 +10,12 @@ import com.eka.scribesdk.api.models.SessionResult
 import com.eka.scribesdk.api.models.TemplateItem
 import com.eka.scribesdk.api.models.UserConfigs
 import com.eka.scribesdk.common.logging.Logger
+import com.google.gson.JsonObject
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import com.eka.scribesdk.data.remote.JsonPatch
 import com.eka.scribesdk.data.remote.models.requests.SessionContextRequest
 import com.eka.scribesdk.data.remote.models.requests.UpdateSessionRequest
 import com.eka.scribesdk.data.remote.models.requests.UpdateTemplatesRequest
@@ -19,6 +26,8 @@ import com.eka.scribesdk.data.remote.models.responses.toSessionResult
 import com.eka.scribesdk.data.remote.models.responses.toTemplateItem
 import com.eka.scribesdk.data.remote.models.responses.toTranscriptResult
 import com.eka.scribesdk.data.remote.models.responses.toUserConfigs
+import com.eka.scribesdk.data.remote.models.responses.toPrintHeaderFooter
+import com.eka.scribesdk.api.models.PrintHeaderFooter
 import com.eka.scribesdk.data.remote.services.ScribeApiService
 import com.eka.scribesdk.session.SessionApiRouter
 import com.eka.scribesdk.session.SessionFetchState
@@ -44,6 +53,8 @@ internal class ScribeRepository(
     private val sessionsTemplateProcessor: SessionsTemplateProcessor? = null,
     /** Get Session Details (patient, context) for Sessions API sessions. */
     private val sessionsApiService: SessionsApiService? = null,
+    /** Streams the note agent without the shared client's body logging. */
+    private val agentStreamClient: com.eka.scribesdk.data.remote.AgentStreamClient? = null,
 ) {
     companion object {
         private const val TAG = "ScribeRepository"
@@ -211,6 +222,20 @@ internal class ScribeRepository(
 
     // ---- User config APIs ----
 
+    /** The print header and footer from the user's EkaScribe config; empty when none is set. */
+    suspend fun getPrintHeaderFooter(): Result<PrintHeaderFooter> = try {
+        when (val response = apiService.getUserConfig()) {
+            is NetworkResponse.Success ->
+                Result.success(response.body.data?.toPrintHeaderFooter() ?: PrintHeaderFooter())
+
+            is NetworkResponse.ServerError -> Result.failure(Exception("Error fetching print settings"))
+            is NetworkResponse.NetworkError -> Result.failure(response.error)
+            is NetworkResponse.UnknownError -> Result.failure(response.error)
+        }
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
     suspend fun getUserConfigs(): Result<UserConfigs> {
         return try {
             when (val response = apiService.getUserConfig()) {
@@ -342,8 +367,14 @@ internal class ScribeRepository(
 
     // ---- Publish (Sessions API only) ----
 
-    suspend fun publishNote(sessionId: String, documentId: String): Result<PublishStatus> =
-        withDocumentWriter(sessionId) { it.publish(sessionId, documentId) }
+    suspend fun publishNote(
+        sessionId: String,
+        documentId: String,
+        sectionsJson: String,
+        pdf: ByteArray,
+        documentType: com.eka.scribesdk.api.models.PublishDocumentType? = null
+    ): Result<PublishStatus> =
+        withDocumentWriter(sessionId) { it.publish(sessionId, documentId, sectionsJson, pdf, documentType) }
 
     suspend fun getPublishStatus(sessionId: String, documentId: String): Result<PublishStatus> =
         withDocumentWriter(sessionId) { it.publishStatus(documentId) }
@@ -384,6 +415,144 @@ internal class ScribeRepository(
     // ---- Delete session ----
 
     /** Deletes the session on the server. A 404 counts as success: it is already gone. */
+    /**
+     * Runs [templateId]'s AG-UI agent for the session and returns its final state (with the note's
+     * `sections`), as ekascribe-web's agent run: STATE_SNAPSHOT replaces the state, STATE_DELTA
+     * patches it, RUN_FINISHED ends it, RUN_ERROR fails it.
+     */
+    suspend fun runNoteAgent(
+        sessionId: String,
+        templateId: String,
+        documentId: String?,
+        onState: ((JsonObject) -> Unit)? = null,
+    ): Result<JsonObject> = withContext(Dispatchers.IO) {
+        val client = agentStreamClient
+            ?: return@withContext Result.failure(UnsupportedOperationException("The note agent needs the Sessions API"))
+        try {
+            val body = JsonObject().apply {
+                addProperty("thread_id", sessionId)
+                addProperty("run_id", java.util.UUID.randomUUID().toString())
+                add("state", JsonObject())
+                add("messages", com.google.gson.JsonArray())
+                add("tools", com.google.gson.JsonArray())
+                add("context", com.google.gson.JsonArray())
+                add("forwarded_props", JsonObject())
+            }.toString()
+            var response = client.open(templateId, documentId, body)
+            if (response.code == 401) {
+                // An expired token: one call through the shared client refreshes it, then retry once
+                response.close()
+                runCatching { sessionsApiService?.listSessionDocuments(sessionId) }
+                response = client.open(templateId, documentId, body)
+            }
+            response.use { res ->
+                if (!res.isSuccessful) {
+                    val detail = runCatching { res.body?.string()?.take(300) }.getOrNull().orEmpty()
+                    return@withContext Result.failure(Exception("Note agent failed: HTTP ${res.code} $detail".trim()))
+                }
+                val source = res.body?.source() ?: return@withContext Result.failure(Exception("Note agent sent no body"))
+                var state = JsonObject()
+                var finished = false
+                val data = StringBuilder()
+                fun event(): String? = data.toString().takeIf { it.isNotBlank() }.also { data.setLength(0) }
+                fun handle(payload: String): Result<JsonObject>? {
+                    val ev = runCatching { com.google.gson.JsonParser.parseString(payload).asJsonObject }.getOrNull() ?: return null
+                    when (ev.get("type")?.takeIf { it.isJsonPrimitive }?.asString) {
+                        "STATE_SNAPSHOT" -> ev.get("snapshot")?.takeIf { it.isJsonObject }?.let {
+                            state = it.asJsonObject.deepCopy(); onState?.invoke(state)
+                        }
+                        "STATE_DELTA" -> ev.get("delta")?.takeIf { it.isJsonArray }?.let {
+                            state = JsonPatch.apply(state, it.asJsonArray); onState?.invoke(state)
+                        }
+                        "RUN_FINISHED" -> finished = true
+                        "RUN_ERROR" -> return Result.failure(
+                            Exception("Note agent error: " + (ev.get("message")?.takeIf { it.isJsonPrimitive }?.asString ?: "unknown"))
+                        )
+                    }
+                    return null
+                }
+                while (!finished) {
+                    coroutineContext.ensureActive()
+                    val line = source.readUtf8Line() ?: break
+                    if (line.isEmpty()) {
+                        event()?.let { payload -> handle(payload)?.let { return@withContext it } }
+                    } else if (line.startsWith("data:")) {
+                        if (data.isNotEmpty()) data.append('\n')
+                        data.append(line.removePrefix("data:").trimStart())
+                    }
+                }
+                // A stream that closes without a final blank line still carries its last event
+                event()?.let { payload -> handle(payload)?.let { return@withContext it } }
+                if (finished) Result.success(state)
+                else Result.failure(Exception("Note agent stream closed before RUN_FINISHED"))
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun suggestDoctors(name: String, specialization: String?): Result<List<DoctorSuggestion>> {
+        return try {
+            when (val response = apiService.suggestDoctors(name, specialization?.takeIf { it.isNotBlank() })) {
+                is NetworkResponse.Success -> {
+                    val body = response.body
+                    // {"doctors": [...]} or the same inside "data"
+                    val doctors = (body.getAsJsonObject("data")?.getAsJsonArray("doctors")
+                        ?: body.getAsJsonArray("doctors"))
+                    val list = doctors?.mapNotNull { element ->
+                        val o = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                        fun field(key: String) = o.get(key)?.takeIf { it.isJsonPrimitive }?.asString?.trim()
+                        val id = field("doctor_id")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                        val doctorName = field("name")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                        DoctorSuggestion(id, doctorName, field("specialization")?.ifEmpty { null }, field("city")?.ifEmpty { null })
+                    }.orEmpty()
+                    Result.success(list)
+                }
+                is NetworkResponse.ServerError -> Result.failure(Exception("Doctor suggestions failed: HTTP ${response.code}"))
+                is NetworkResponse.NetworkError -> Result.failure(response.error)
+                is NetworkResponse.UnknownError -> Result.failure(response.error)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun suggestValues(
+        conceptType: String,
+        id: String,
+        contextIds: List<String>,
+        diagnosisIds: List<String>,
+    ): Result<Map<String, String>> {
+        return try {
+            val body = JsonObject().apply {
+                addProperty("concept_type", conceptType)
+                addProperty("id", id)
+                if (contextIds.isNotEmpty()) add("context_ids", com.google.gson.JsonArray().apply { contextIds.forEach { add(it) } })
+                if (diagnosisIds.isNotEmpty()) add("diagnosis_ids", com.google.gson.JsonArray().apply { diagnosisIds.forEach { add(it) } })
+            }
+            when (val response = apiService.memorySuggest(body)) {
+                is NetworkResponse.Success -> {
+                    val sig = response.body.get("sig")?.takeIf { it.isJsonObject }?.asJsonObject
+                        ?: response.body.getAsJsonObject("data")?.get("sig")?.takeIf { it.isJsonObject }?.asJsonObject
+                    // Only plain values are suggestions (web drops objects, nulls and blanks)
+                    val values = sig?.entrySet()?.mapNotNull { (key, value) ->
+                        val text = value.takeIf { it.isJsonPrimitive }?.asJsonPrimitive
+                            ?.takeUnless { it.isBoolean }?.asString?.trim()
+                        text?.takeIf { it.isNotEmpty() }?.let { key to it }
+                    }?.toMap().orEmpty()
+                    Result.success(values)
+                }
+                is NetworkResponse.ServerError -> Result.failure(Exception("Suggested values failed: HTTP ${response.code}"))
+                is NetworkResponse.NetworkError -> Result.failure(response.error)
+                is NetworkResponse.UnknownError -> Result.failure(response.error)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteSession(sessionId: String): Result<Unit> {
         return try {
             when (val response = apiService.deleteSession(sessionId)) {

@@ -12,6 +12,7 @@ import com.eka.scribesdk.analyser.AnalyserState
 import com.eka.scribesdk.analyser.ModelDownloader
 import com.eka.scribesdk.api.models.PatientDetail
 import com.eka.scribesdk.api.models.PublishState
+import com.eka.scribesdk.api.models.DoctorSuggestion
 import com.eka.scribesdk.api.models.PublishStatus
 import com.eka.scribesdk.api.models.SessionAttachment
 import com.eka.scribesdk.api.models.SessionDetails
@@ -174,7 +175,7 @@ object EkaScribe {
                 appId = enrichedNetworkConfig.appId,
                 service = "ekascribe_cog_service",
             ).create(
-                serviceUrl = BuildConfig.COG_URL,
+                serviceUrl = config.environment.cogUrl,
                 serviceClass = ScribeApiService::class.java
             )
 
@@ -184,7 +185,7 @@ object EkaScribe {
                 appId = enrichedNetworkConfig.appId,
                 service = "ekascribe_session_service",
             ).create(
-                serviceUrl = BuildConfig.DEVELOPER_URL,
+                serviceUrl = config.environment.developerUrl,
                 serviceClass = ScribeApiService::class.java
             )
         apiService = developerApiService
@@ -195,7 +196,7 @@ object EkaScribe {
                 appId = enrichedNetworkConfig.appId,
                 service = "ekascribe_sessions_v1_service",
             ).create(
-                serviceUrl = BuildConfig.DEVELOPER_URL,
+                serviceUrl = config.environment.developerUrl,
                 serviceClass = SessionsApiService::class.java
             )
 
@@ -212,6 +213,7 @@ object EkaScribe {
 
         val credentialProvider = S3CredentialProvider(
             apiService = cogApiService,
+            cogUrl = config.environment.cogUrl,
             logger = logger
         )
 
@@ -311,6 +313,11 @@ object EkaScribe {
         scribeRepository = ScribeRepository(
             apiService = developerApiService,
             logger = logger,
+            agentStreamClient = com.eka.scribesdk.data.remote.AgentStreamClient(
+                baseUrl = config.environment.developerUrl,
+                headers = { enrichedHeaders },
+                accessToken = { runCatching { config.networkConfig.tokenStorage.getAccessToken() }.getOrNull() },
+            ),
             sessionsResultFetcher = sessionsResultFetcher,
             sessionApiRouter = SessionApiRouter(
                 sessionsApiEnabled = config.useSessionsApi,
@@ -318,7 +325,11 @@ object EkaScribe {
                     dm.getSession(sessionId)?.let { it.apiFlow == ApiFlow.SESSIONS_V1 }
                 }
             ),
-            sessionsDocumentWriter = SessionsDocumentWriter(apiService = sessionsApiService, logger = logger),
+            sessionsDocumentWriter = SessionsDocumentWriter(
+                apiService = sessionsApiService,
+                logger = logger,
+                onEvent = { callback.onSessionEvent(it) }
+            ),
             sessionsTemplateProcessor = SessionsTemplateProcessor(apiService = sessionsApiService, logger = logger),
             sessionsApiService = sessionsApiService
         )
@@ -741,6 +752,16 @@ object EkaScribe {
     }
 
     /**
+     * The doctor's EkaScribe print header and footer (the same the web app prints and publishes
+     * with). Empty ([PrintHeaderFooter.isSet] false) when not set; then use the doctor's
+     * prescription template header and footer, as the web does.
+     */
+    suspend fun getPrintHeaderFooter(): Result<com.eka.scribesdk.api.models.PrintHeaderFooter> =
+        withContext(Dispatchers.IO) {
+            requireRepository().getPrintHeaderFooter()
+        }
+
+    /**
      * Update user preferences (consultation mode, languages, templates, model type).
      */
     suspend fun updateUserConfigs(
@@ -788,17 +809,32 @@ object EkaScribe {
     // ---- Publish ----
 
     /**
-     * Publishes a note to the EMR (the Publish button). [documentId] is the note's
-     * [SessionData.documentId]. Same as publishDocument in the web SDK.
+     * Publishes a note to the EMR (the Publish button), the same way the web app does.
+     * [documentId] is the note's [SessionData.documentId].
      *
-     * Returns the new state: [PublishState.PUBLISHED], or [PublishState.IN_PROGRESS] when the EMR
+     * - [sectionsJson]: the doctor's final note as a JSON array of sections, in the web's AG-UI
+     *   shape (`key`, `display_name`, `kind`, `payload`, `order`, `status`, `edited_by_user`).
+     *   The backend requires it. The web builds it from the editor with `tiptapToSections`.
+     * - [pdf]: the reviewed page as a PDF. It is uploaded to the vault as the note's copy.
+     * - [documentType]: what the note is filed as (web's "Document type"). The first publish fixes
+     *   it; afterwards [PublishStatus.documentType] has it. Null lets the server decide.
+     *
+     * The publish call and the PDF upload run together; if either fails the result is a
+     * [com.eka.scribesdk.api.models.PublishException] whose `reason` names the step. On success it
+     * returns the new state: [PublishState.PUBLISHED], or [PublishState.IN_PROGRESS] when the EMR
      * has not confirmed yet (refresh with [getPublishStatus]). Editing the note afterwards with
      * [updateSessionResult] unpublishes it, so the doctor publishes the edited version again.
      * Sessions API sessions only.
      */
-    suspend fun publishNote(sessionId: String, documentId: String): Result<PublishStatus> =
+    suspend fun publishNote(
+        sessionId: String,
+        documentId: String,
+        sectionsJson: String,
+        pdf: ByteArray,
+        documentType: com.eka.scribesdk.api.models.PublishDocumentType? = null
+    ): Result<PublishStatus> =
         withContext(Dispatchers.IO) {
-            requireRepository().publishNote(sessionId, documentId)
+            requireRepository().publishNote(sessionId, documentId, sectionsJson, pdf, documentType)
         }
 
     /**
@@ -894,6 +930,49 @@ object EkaScribe {
                 logger.warn(TAG, "Deleted on server, local cleanup failed for $sessionId", e)
             }
         }
+    }
+
+    /**
+     * Writes a note with the template's AG-UI agent, the way ekascribe-web does after recording:
+     * `POST voice/v1/scribe/agent/runs/{template_id}?document_id=` (Sessions API sessions). Returns
+     * the run's final state as JSON; its `sections` (web's Section shape) are the note. The caller
+     * saves it (markdown and TipTap), as web does. [documentId] is the note to (re)generate.
+     */
+    suspend fun runNoteAgent(
+        sessionId: String,
+        templateId: String,
+        documentId: String?,
+        /** The run's state (JSON) after each event, while it writes: draw the sections as they come. */
+        onProgress: ((String) -> Unit)? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        requireRepository().runNoteAgent(sessionId, templateId, documentId, onProgress?.let { cb -> { state -> cb(state.toString()) } })
+            .map { it.toString() }
+    }
+
+    /**
+     * Doctors to refer a patient to, by name (and optionally specialization), as web and the iOS
+     * SDK's referral search: `GET voice/api/v1/doctors/suggest`.
+     */
+    suspend fun suggestDoctors(name: String, specialization: String? = null): Result<List<DoctorSuggestion>> =
+        withContext(Dispatchers.IO) {
+            if (name.isBlank()) Result.success(emptyList())
+            else requireRepository().suggestDoctors(name.trim(), specialization)
+        }
+
+    /**
+     * The doctor's usual values for a coded entry, as web's "Suggested values" on a medicine row:
+     * `POST voice/api/v1/memory/suggest`. For a medication ([conceptType] "medication", [id] its
+     * medication_id) the keys are the row's columns (dosage, frequency, duration, timing, ...).
+     * [contextIds] are the other medication ids in the table, [diagnosisIds] the note's diagnoses.
+     */
+    suspend fun suggestValues(
+        conceptType: String,
+        id: String,
+        contextIds: List<String> = emptyList(),
+        diagnosisIds: List<String> = emptyList(),
+    ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
+        if (id.isBlank()) Result.success(emptyMap())
+        else requireRepository().suggestValues(conceptType, id, contextIds, diagnosisIds)
     }
 
     // ---- Pre-recorded audio file processing ----

@@ -122,14 +122,20 @@ internal data class DocumentEnvelopeResponse(
         /** Content URL, valid for a short time: PUT after create/update, GET from Get Document. */
         @SerializedName("presigned_url")
         val presignedUrl: String?,
-        /** Formatted note the website opens. Absent when the note has only markdown. */
-        @SerializedName("tiptap_json")
+        /**
+         * Formatted note the website opens. Absent when the note has only markdown. Get Document
+         * sends it as `tip_tap_data`; web reads `tiptap_json ?? tip_tap_data`, so both are accepted.
+         */
+        @SerializedName(value = "tiptap_json", alternate = ["tip_tap_data"])
         val tiptapJson: JsonElement? = null,
         /** `custom`, `context`, `transcript`, `integration`. */
         @SerializedName("document_type")
         val documentType: String? = null,
         /** Publish state, e.g. `{"emr_webhook": {"status": "success", ...}}` once pushed to the EMR. */
         @SerializedName("publish")
-        val publish: JsonObject? = null
+        val publish: JsonObject? = null,
+        /** What the note was filed as on publish (e.g. `prescription`); fixed after the first publish. */
+        @SerializedName("publish_document_type")
+        val publishDocumentType: String? = null
     )
 }
