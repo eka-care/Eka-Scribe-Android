@@ -5,6 +5,7 @@ import com.eka.scribesdk.api.models.SessionPatient
 import com.eka.scribesdk.api.models.SessionDetails
 import com.eka.scribesdk.api.models.SessionAttachment
 import com.eka.scribesdk.api.models.LinkedSession
+import com.eka.scribesdk.api.models.SessionDocumentInfo
 
 /**
  * document_id -> document_name from "List Session Documents"
@@ -83,12 +84,24 @@ internal fun JsonObject.toSessionDetails(sessionId: String): SessionDetails {
     // The session's created_at (epoch seconds), else its first document's
     val createdAtSec = data.get("created_at")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asDouble?.toLong()
         ?: toDocumentCreatedAt().values.minOrNull()
+    val documents = data.get("documents")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { element ->
+        val d = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+        val id = d.primitiveString("document_id") ?: return@mapNotNull null
+        SessionDocumentInfo(
+            documentId = id,
+            templateId = d.primitiveString("template_id"),
+            name = d.primitiveString("document_name"),
+            documentType = d.primitiveString("document_type"),
+            status = d.primitiveString("status"),
+        )
+    }.orEmpty()
     return SessionDetails(
         sessionId = sessionId,
         patient = patient,
         linkedSessions = linked,
         attachments = attachments,
-        createdAtMs = createdAtSec?.let { it * 1000 }
+        createdAtMs = createdAtSec?.let { it * 1000 },
+        documents = documents,
     )
 }
 

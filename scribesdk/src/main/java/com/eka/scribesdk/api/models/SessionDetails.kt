@@ -12,7 +12,26 @@ data class SessionDetails(
     val attachments: List<SessionAttachment>,
     /** When the session was created (epoch millis), e.g. for the printed patient line. Null if unknown. */
     val createdAtMs: Long? = null,
+    /** The session's documents (notes, transcript, context) with their generation status. */
+    val documents: List<SessionDocumentInfo> = emptyList(),
 )
+
+/**
+ * One document of a session as Get Session Details lists it. [status] is the server's word for it:
+ * "in-progress" while it's being generated, "success", "failure".
+ */
+data class SessionDocumentInfo(
+    val documentId: String,
+    val templateId: String?,
+    val name: String?,
+    /** "notes", "custom", "transcript", "context". */
+    val documentType: String?,
+    val status: String?,
+) {
+    /** Still being generated and nothing written yet: what web starts the AG-UI agent for. */
+    val isGenerating: Boolean
+        get() = status.equals("in-progress", ignoreCase = true) || status.equals("in_progress", ignoreCase = true)
+}
 
 data class SessionPatient(
     val oid: String?,

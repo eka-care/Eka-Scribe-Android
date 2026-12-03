@@ -10,6 +10,8 @@ import com.eka.scribesdk.api.models.SessionResult
 import com.eka.scribesdk.api.models.TemplateItem
 import com.eka.scribesdk.api.models.UserConfigs
 import com.eka.scribesdk.common.logging.Logger
+import com.google.gson.JsonObject
+import com.eka.scribesdk.data.remote.JsonPatch
 import com.eka.scribesdk.data.remote.models.requests.SessionContextRequest
 import com.eka.scribesdk.data.remote.models.requests.UpdateSessionRequest
 import com.eka.scribesdk.data.remote.models.requests.UpdateTemplatesRequest
@@ -407,6 +409,68 @@ internal class ScribeRepository(
     // ---- Delete session ----
 
     /** Deletes the session on the server. A 404 counts as success: it is already gone. */
+    /**
+     * Runs [templateId]'s AG-UI agent for the session and returns its final state (with the note's
+     * `sections`), as ekascribe-web's agent run: STATE_SNAPSHOT replaces the state, STATE_DELTA
+     * patches it, RUN_FINISHED ends it, RUN_ERROR fails it.
+     */
+    suspend fun runNoteAgent(sessionId: String, templateId: String, documentId: String?): Result<JsonObject> {
+        val service = sessionsApiService
+            ?: return Result.failure(UnsupportedOperationException("The note agent needs the Sessions API"))
+        return try {
+            val body = JsonObject().apply {
+                addProperty("thread_id", sessionId)
+                addProperty("run_id", java.util.UUID.randomUUID().toString())
+                add("state", JsonObject())
+                add("messages", com.google.gson.JsonArray())
+                add("tools", com.google.gson.JsonArray())
+                add("context", com.google.gson.JsonArray())
+                add("forwarded_props", JsonObject())
+            }
+            val response = service.runAgent(templateId, documentId, body, "text/event-stream", "ag-ui")
+            if (!response.isSuccessful) {
+                val detail = runCatching { response.errorBody()?.string()?.take(300) }.getOrNull().orEmpty()
+                return Result.failure(Exception("Note agent failed: HTTP ${response.code()} $detail".trim()))
+            }
+            val stream = response.body() ?: return Result.failure(Exception("Note agent sent no body"))
+            var state = JsonObject()
+            var finished = false
+            stream.use { body ->
+                val source = body.source()
+                val data = StringBuilder()
+                fun event(): String? = data.toString().takeIf { it.isNotBlank() }.also { data.setLength(0) }
+                while (!finished) {
+                    val line = source.readUtf8Line() ?: break
+                    if (line.isEmpty()) {
+                        val payload = event() ?: continue
+                        val ev = runCatching { com.google.gson.JsonParser.parseString(payload).asJsonObject }.getOrNull() ?: continue
+                        when (ev.get("type")?.takeIf { it.isJsonPrimitive }?.asString) {
+                            "STATE_SNAPSHOT" -> ev.get("snapshot")?.takeIf { it.isJsonObject }?.let { state = it.asJsonObject.deepCopy() }
+                            "STATE_DELTA" -> ev.get("delta")?.takeIf { it.isJsonArray }?.let { state = JsonPatch.apply(state, it.asJsonArray) }
+                            "RUN_FINISHED" -> finished = true
+                            "RUN_ERROR" -> return Result.failure(
+                                Exception("Note agent error: " + (ev.get("message")?.takeIf { it.isJsonPrimitive }?.asString ?: "unknown"))
+                            )
+                        }
+                    } else if (line.startsWith("data:")) {
+                        if (data.isNotEmpty()) data.append('\n')
+                        data.append(line.removePrefix("data:").trimStart())
+                    }
+                }
+                // A stream that closes without a final blank line still carries its last event
+                event()?.let { payload ->
+                    runCatching { com.google.gson.JsonParser.parseString(payload).asJsonObject }.getOrNull()?.let { ev ->
+                        if (ev.get("type")?.asString == "RUN_FINISHED") finished = true
+                    }
+                }
+            }
+            if (finished) Result.success(state)
+            else Result.failure(Exception("Note agent stream closed before RUN_FINISHED"))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun suggestDoctors(name: String, specialization: String?): Result<List<DoctorSuggestion>> {
         return try {
             when (val response = apiService.suggestDoctors(name, specialization?.takeIf { it.isNotBlank() })) {
