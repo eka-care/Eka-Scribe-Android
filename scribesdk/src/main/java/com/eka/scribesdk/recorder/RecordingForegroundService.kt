@@ -37,6 +37,22 @@ internal class RecordingForegroundService : Service() {
     /** The foreground type we run as now; 0 while not in the foreground yet. */
     private var foregroundType = 0
 
+    /** The notification on show now, re-posted if the user swipes it away. */
+    private var current: Notification? = null
+
+    override fun onDestroy() {
+        current = null
+        foregroundType = 0
+        super.onDestroy()
+    }
+
+    /** Fired when the notification is swiped away: comes back to [onStartCommand] to re-post it. */
+    private fun repostIntent(): PendingIntent = PendingIntent.getService(
+        this, REPOST_REQUEST_CODE,
+        Intent(this, RecordingForegroundService::class.java).setAction(ACTION_REPOST),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
+
     /**
      * Android 15+: a dataSync service gets about 6 hours a day. When that runs out Android calls
      * this and kills the app if the service is still running, so stop. The note keeps being
@@ -49,6 +65,14 @@ internal class RecordingForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Swiped away (Android 14+ allows it even for ongoing foreground notifications): put it
+        // straight back while the session still records or processes. Once we've stopped there is
+        // nothing to restore, so just stop again.
+        if (intent?.action == ACTION_REPOST) {
+            val shown = current
+            if (foregroundType != 0 && shown != null) updateNotification(shown) else if (foregroundType == 0) stopSelf()
+            return START_NOT_STICKY
+        }
         // A notification button: hand it to the SDK. The state change then updates or stops us.
         NotificationAction.entries.firstOrNull { it.intentAction == intent?.action }?.let { action ->
             onAction?.invoke(action)
@@ -64,6 +88,7 @@ internal class RecordingForegroundService : Service() {
             Phase.PROCESSING -> processingNotification(label)
             else -> recordingNotification(phase == Phase.PAUSED, since, alert, alertNow)
         }
+        current = notification
         goForeground(notification, microphone = phase != Phase.PROCESSING)
         return START_NOT_STICKY
     }
@@ -173,6 +198,8 @@ internal class RecordingForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setAutoCancel(false)
+            .setDeleteIntent(repostIntent())
             .setUsesChronometer(!paused)
             .setShowWhen(!paused)
             .setWhen(whenMillis)
@@ -241,6 +268,8 @@ internal class RecordingForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setAutoCancel(false)
+            .setDeleteIntent(repostIntent())
             .setContentIntent(contentIntent())
         return base()
             .setContentText(label ?: "Tap to open the session")
@@ -281,6 +310,8 @@ internal class RecordingForegroundService : Service() {
         private const val EXTRA_ALERT_NEW = "alert_new"
         private const val SCRIBE_BLUE = 0xFF215FFF.toInt()
         private const val NOTIFICATION_ID = 0x5C1BE
+        private const val ACTION_REPOST = "com.eka.scribesdk.recording.REPOST"
+        private const val REPOST_REQUEST_CODE = 0x5C1BF
         private const val ALERT_NOTIFICATION_ID = 0x5C1BD
         private const val EXTRA_PHASE = "phase"
         private const val EXTRA_SINCE = "recording_since_elapsed"
