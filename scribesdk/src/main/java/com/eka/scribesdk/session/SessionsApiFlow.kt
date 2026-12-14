@@ -268,6 +268,8 @@ internal class SessionsApiFlow(
 
             is SessionFetchState.Error -> {
                 logger.error(TAG, "Result fetch failed: $sessionId - ${state.message}")
+                // The server failed the session (or refused the id): final, unlike a network error
+                if (!state.retryable) dataManager.updateUploadStage(sessionId, TransactionStage.FAILURE.name)
                 TransactionPollResult.Failed(state.message)
             }
 

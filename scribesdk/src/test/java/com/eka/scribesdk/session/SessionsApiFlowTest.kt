@@ -939,6 +939,8 @@ internal class SessionsApiFlowTest {
 
         assertTrue(result is TransactionPollResult.Failed)
         assertEquals(1, api.getCalls)
+        // Final: a pending upload isn't polled again (PendingUploads reads the stage)
+        coVerify { dm.updateUploadStage(SESSION_ID, TransactionStage.FAILURE.name) }
     }
 
     // ---- SessionsDocumentWriter ----
