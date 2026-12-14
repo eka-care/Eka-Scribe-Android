@@ -35,14 +35,17 @@ internal class PendingUploads(
         )
     }
 
-    /** Ended by the doctor (PROCESSING), not sent yet, younger than [maxAgeMs], with audio. */
+    /**
+     * Ended by the doctor (PROCESSING), younger than [maxAgeMs]: audio not sent yet, or sent and
+     * ended but the note not fetched (ANALYZING, e.g. the network dropped while waiting for it).
+     */
     suspend fun list(activeSessionId: String?): List<SessionEntity> =
         dataManager.getAllSessions().filter {
             it.sessionId != activeSessionId &&
                 it.state == SessionState.PROCESSING.name &&
-                it.uploadStage in WAITING_STAGES &&
                 !isExpired(it) &&
-                dataManager.getAllChunks(it.sessionId).isNotEmpty()
+                (it.uploadStage == TransactionStage.ANALYZING.name ||
+                    (it.uploadStage in WAITING_STAGES && dataManager.getAllChunks(it.sessionId).isNotEmpty()))
         }
 
     /** Sends a pending recording again: create (if needed), upload, end, wait for the note. */

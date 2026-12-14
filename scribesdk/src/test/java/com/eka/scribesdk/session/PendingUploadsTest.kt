@@ -62,18 +62,19 @@ internal class PendingUploadsTest {
     }
 
     @Test
-    fun `lists ended recordings waiting to be sent, not live, sent or expired ones`() = runTest {
+    fun `lists ended recordings waiting to be sent or for their note, not live, done or expired ones`() = runTest {
         session("offline")
         session("created-not-ended", stage = TransactionStage.STOP)
         session("live", state = SessionState.RECORDING)
         session("analyzing", stage = TransactionStage.ANALYZING)
+        session("server-failed", stage = TransactionStage.FAILURE)
         session("done", state = SessionState.COMPLETED, stage = TransactionStage.COMPLETED)
         session("old", ageHours = 25)
         session("active")
 
         val ids = pending.list(activeSessionId = "active").map { it.sessionId }.toSet()
 
-        assertEquals(setOf("offline", "created-not-ended"), ids)
+        assertEquals(setOf("offline", "created-not-ended", "analyzing"), ids)
     }
 
     @Test
