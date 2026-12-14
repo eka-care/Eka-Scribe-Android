@@ -167,7 +167,7 @@ internal class TransactionManager(
 
             is NetworkResponse.NetworkError -> {
                 logger.error(TAG, "Init transaction network error: $sessionId", response.error)
-                TransactionResult.Error("Network error: ${response.error.message}")
+                TransactionResult.Error("Network error: ${response.error.message}", isNetworkError = true)
             }
 
             is NetworkResponse.UnknownError -> {
@@ -217,7 +217,7 @@ internal class TransactionManager(
 
             is NetworkResponse.NetworkError -> {
                 logger.error(TAG, "Stop transaction network error: $sessionId", response.error)
-                TransactionResult.Error("Network error: ${response.error.message}")
+                TransactionResult.Error("Network error: ${response.error.message}", isNetworkError = true)
             }
 
             is NetworkResponse.UnknownError -> {
@@ -262,7 +262,7 @@ internal class TransactionManager(
 
             is NetworkResponse.NetworkError -> {
                 logger.error(TAG, "Commit transaction network error: $sessionId", response.error)
-                TransactionResult.Error("Network error: ${response.error.message}")
+                TransactionResult.Error("Network error: ${response.error.message}", isNetworkError = true)
             }
 
             is NetworkResponse.UnknownError -> {
@@ -527,7 +527,11 @@ internal class TransactionManager(
 
 sealed class TransactionResult {
     data class Success(val folderName: String = "", val bid: String = "") : TransactionResult()
-    data class Error(val message: String) : TransactionResult()
+    data class Error(
+        val message: String,
+        /** The request never reached the server (offline, DNS, timeout): retry when back online. */
+        val isNetworkError: Boolean = false
+    ) : TransactionResult()
 }
 
 internal sealed class TransactionPollResult {

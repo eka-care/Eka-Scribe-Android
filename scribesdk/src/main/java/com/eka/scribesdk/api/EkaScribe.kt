@@ -30,6 +30,10 @@ import com.eka.scribesdk.api.models.SessionState
 import com.eka.scribesdk.data.local.db.entity.TransactionStage
 import com.eka.scribesdk.session.RecordingGuard
 import com.eka.scribesdk.api.models.UnfinishedSession
+import com.eka.scribesdk.data.local.db.entity.SessionEntity
+import com.eka.scribesdk.common.util.isNetworkAvailable
+import com.eka.scribesdk.session.PendingUploads
+import com.eka.scribesdk.api.models.PendingUploadResult
 import com.eka.scribesdk.api.models.RecordingAlert
 import com.eka.scribesdk.api.models.TemplateItem
 import com.eka.scribesdk.api.models.UploadStage
@@ -106,6 +110,7 @@ object EkaScribe {
     private const val TAG = "EkaScribe"
 
     private var sessionManager: SessionManager? = null
+    private var pendingUploads: PendingUploads? = null
     private var transactionManager: TransactionManager? = null
     private var scribeRepository: ScribeRepository? = null
     private var apiService: ScribeApiService? = null
@@ -341,10 +346,12 @@ object EkaScribe {
             transactionManager = txnManager,
             chunkUploader = chunkUploader,
             timeProvider = timeProvider,
-            logger = logger
+            logger = logger,
+            isOnline = { isNetworkAvailable(context.applicationContext) }
         ).also {
             it.setCallback(callback)
         }
+        pendingUploads = PendingUploads(dm, txnManager, timeProvider, logger)
 
         // Microphone foreground service while recording / paused, so the mic keeps working with
         // the app in the background or the screen locked (Android silences it otherwise)
@@ -516,21 +523,56 @@ object EkaScribe {
             .filter {
                 it.sessionId != active && it.createdAt >= since &&
                     it.state == SessionState.RECORDING.name &&
-                    it.uploadStage == TransactionStage.STOP.name
+                    // INIT: started offline, never created on the server
+                    (it.uploadStage == TransactionStage.STOP.name || it.uploadStage == TransactionStage.INIT.name)
             }
-            .mapNotNull { session ->
-                val chunks = dm.getAllChunks(session.sessionId)
-                if (chunks.isEmpty()) return@mapNotNull null
-                val patient = runCatching {
-                    Gson().fromJson(session.sessionMetadata, InitTransactionRequest::class.java)?.patientDetails?.name
-                }.getOrNull()
-                UnfinishedSession(
-                    sessionId = session.sessionId,
-                    createdAt = session.createdAt,
-                    recordedMs = chunks.sumOf { it.durationMs },
-                    patientName = patient?.takeIf { it.isNotBlank() },
-                )
-            }
+            .mapNotNull { toUnfinished(dm, it) }
+    }
+
+    private suspend fun toUnfinished(dm: DataManager, session: SessionEntity): UnfinishedSession? {
+        val chunks = dm.getAllChunks(session.sessionId)
+        if (chunks.isEmpty()) return null
+        val patient = runCatching {
+            Gson().fromJson(session.sessionMetadata, InitTransactionRequest::class.java)?.patientDetails?.name
+        }.getOrNull()
+        return UnfinishedSession(
+            sessionId = session.sessionId,
+            createdAt = session.createdAt,
+            recordedMs = chunks.sumOf { it.durationMs },
+            patientName = patient?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    /**
+     * Recordings the doctor ended without internet (or that were started without it), saved on
+     * the phone and waiting to be sent. Send each with [retryPendingSession] once online; they
+     * are kept for 24 hours from when they were started ([expirePendingSessions]).
+     */
+    suspend fun getPendingUploadSessions(): List<UnfinishedSession> = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(INIT_WAIT_MS) { initialized.first { it } }
+        val dm = dataManager ?: return@withContext emptyList()
+        val pending = pendingUploads ?: return@withContext emptyList()
+        pending.list(sessionManager?.currentSessionId).mapNotNull { toUnfinished(dm, it) }
+    }
+
+    /**
+     * Sends a pending recording: creates the session on the server if it was started offline,
+     * uploads the audio, ends it and waits for the note. Never sends partial audio.
+     */
+    suspend fun retryPendingSession(sessionId: String): PendingUploadResult = withContext(Dispatchers.IO) {
+        val pending = pendingUploads
+            ?: throw ScribeException(ErrorCode.INVALID_CONFIG, "EkaScribe SDK not initialized. Call EkaScribe.init() first.")
+        pending.retry(sessionId)
+    }
+
+    /**
+     * Fails recordings not sent within 24 hours of being started and deletes their audio from the
+     * phone. Returns the pending uploads that expired, so the doctor can be told.
+     */
+    suspend fun expirePendingSessions(): List<String> = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(INIT_WAIT_MS) { initialized.first { it } }
+        val pending = pendingUploads ?: return@withContext emptyList()
+        pending.expireStale(sessionManager?.currentSessionId).map { it.sessionId }
     }
 
     /** Make the note from an unfinished session's saved audio: uploads what's left, ends and commits it. */
@@ -1008,6 +1050,7 @@ object EkaScribe {
         recordingController = null
         sessionManager?.destroy()
         sessionManager = null
+        pendingUploads = null
         recordingGuard = null
         _recordingAlert.value = null
         initialized.value = false

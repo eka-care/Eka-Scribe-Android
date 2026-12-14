@@ -26,6 +26,11 @@ enum class SessionEventName {
     SESSION_COMPLETED,
     SESSION_FAILED,
 
+    // Offline: started without network (the session is created on the server later), and
+    // ended without network (the recording waits on the phone to upload)
+    SESSION_STARTED_OFFLINE,
+    SESSION_PENDING_UPLOAD,
+
     // Audio
     AUDIO_FOCUS_CHANGED,
 

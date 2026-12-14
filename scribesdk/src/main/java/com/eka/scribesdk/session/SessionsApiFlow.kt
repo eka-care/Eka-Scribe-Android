@@ -118,7 +118,7 @@ internal class SessionsApiFlow(
 
             is NetworkResponse.NetworkError -> {
                 logger.error(TAG, "Create session network error: $sessionId", response.error)
-                return TransactionResult.Error("Network error: ${response.error.message}")
+                return TransactionResult.Error("Network error: ${response.error.message}", isNetworkError = true)
             }
 
             is NetworkResponse.UnknownError -> {
@@ -229,7 +229,7 @@ internal class SessionsApiFlow(
 
             is NetworkResponse.NetworkError -> {
                 logger.error(TAG, "End session network error: $sessionId", response.error)
-                TransactionResult.Error("Network error: ${response.error.message}")
+                TransactionResult.Error("Network error: ${response.error.message}", isNetworkError = true)
             }
 
             is NetworkResponse.UnknownError -> {
@@ -380,7 +380,7 @@ internal class SessionsApiFlow(
 
             is NetworkResponse.NetworkError -> {
                 logger.error(TAG, "Patch session network error: $sessionId", response.error)
-                TransactionResult.Error("Network error: ${response.error.message}")
+                TransactionResult.Error("Network error: ${response.error.message}", isNetworkError = true)
             }
 
             is NetworkResponse.UnknownError -> {

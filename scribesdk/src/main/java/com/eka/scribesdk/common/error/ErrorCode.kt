@@ -19,5 +19,14 @@ enum class ErrorCode {
 
     /** The session ended before any audio was recorded, so there is nothing to transcribe. */
     NO_AUDIO_CAPTURED,
+
+    /**
+     * Ended without internet: the recording is kept on the phone and uploads when the network is
+     * back. Recoverable: see EkaScribe.getPendingUploadSessions() and retryPendingSession().
+     */
+    PENDING_UPLOAD,
+
+    /** A pending recording was not uploaded within 24 hours; its audio was deleted. */
+    PENDING_UPLOAD_EXPIRED,
     UNKNOWN
 }
