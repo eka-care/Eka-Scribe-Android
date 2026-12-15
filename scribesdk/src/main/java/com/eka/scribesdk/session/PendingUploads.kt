@@ -23,9 +23,9 @@ internal class PendingUploads(
 ) {
     companion object {
         private const val TAG = "PendingUploads"
-        const val MAX_AGE_MS = 24 * 60 * 60 * 1000L
+        const val MAX_AGE_MS = 48 * 60 * 60 * 1000L
         const val EXPIRED_MESSAGE =
-            "The recording could not be uploaded within 24 hours and was deleted."
+            "The recording could not be uploaded within 48 hours and was deleted."
 
         /** Not yet ended on the server: created (STOP/COMMIT) or not even created (INIT). */
         private val WAITING_STAGES = setOf(

@@ -8,6 +8,7 @@ import com.eka.scribesdk.data.DataManager
 import com.eka.scribesdk.data.local.db.entity.AudioChunkEntity
 import com.eka.scribesdk.data.local.db.entity.SessionEntity
 import com.eka.scribesdk.data.local.db.entity.TransactionStage
+import com.eka.scribesdk.data.local.db.entity.UploadState
 import com.eka.scribesdk.data.remote.models.requests.InitTransactionRequest
 import com.eka.scribesdk.data.remote.models.requests.StopTransactionRequest
 import com.eka.scribesdk.data.remote.models.requests.UpdateSessionRequest
@@ -569,6 +570,31 @@ internal class TransactionManagerTest {
         assertTrue(dm.uploadedChunkIds.contains("c-fail"))
         assertTrue(dm.uploadedChunkIds.contains("c-exhaust2"))
         assertEquals(2, uploader.uploadCount)
+    }
+
+    @Test
+    fun `retryFailedUploads after a send stopped midway uploads only the chunks not sent yet`() = runTest {
+        // Sent before the job was stopped: their files are already deleted
+        val sent = (1..3).map {
+            makeChunkEntity("sent-$it", "$it.mp3").copy(uploadState = UploadState.SUCCESS.name)
+        }
+        val left = (4..5).map {
+            makeChunkEntity("left-$it", "$it.mp3", filePath = tempFolder.newFile("left$it.mp3").absolutePath)
+        }
+        val dm = FakeDataManager()
+        dm.uploadedChunksList = sent
+        dm.failedChunksList = left
+        dm.sessionEntity = makeSessionEntity(folderName = "260302", bid = "bid-1")
+        dm.allChunksUploaded = true
+        val uploader = FakeChunkUploader(UploadResult.Success("s3://ok"))
+        val (manager, _, _) = createManager(dataManager = dm, uploader = uploader)
+
+        val result = manager.retryFailedUploads(SESSION_ID)
+
+        assertTrue(result)
+        assertEquals(2, uploader.uploadCount)
+        assertEquals(setOf("left-4", "left-5"), dm.uploadedChunkIds)
+        assertTrue(dm.inProgressChunks.none { it.startsWith("sent-") })
     }
 
     // =====================================================================

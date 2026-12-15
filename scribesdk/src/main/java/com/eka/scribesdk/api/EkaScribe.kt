@@ -473,7 +473,7 @@ object EkaScribe {
      */
     const val EXTRA_END_REQUESTED = "com.eka.scribesdk.extra.END_REQUESTED"
 
-    private const val UNFINISHED_MAX_AGE_MS = 24 * 60 * 60 * 1000L
+    private const val UNFINISHED_MAX_AGE_MS = PendingUploads.MAX_AGE_MS
     private const val INIT_WAIT_MS = 15_000L
 
     /** The screen the recording notification opens (and End opens, with [EXTRA_END_REQUESTED]). */
@@ -510,7 +510,7 @@ object EkaScribe {
 
     /**
      * Recordings that stopped without End (app killed, phone restarted, battery died) in the last
-     * day, with audio already saved. Offer to turn each into a note ([recoverSession]) or drop it
+     * 48 hours, with audio already saved. Offer to turn each into a note ([recoverSession]) or drop it
      * ([discardUnfinishedSession]).
      */
     suspend fun getUnfinishedSessions(): List<UnfinishedSession> = withContext(Dispatchers.IO) {
@@ -546,7 +546,7 @@ object EkaScribe {
     /**
      * Recordings the doctor ended without internet (or that were started without it), saved on
      * the phone and waiting to be sent. Send each with [retryPendingSession] once online; they
-     * are kept for 24 hours from when they were started ([expirePendingSessions]).
+     * are kept for 48 hours from when they were started ([expirePendingSessions]).
      */
     suspend fun getPendingUploadSessions(): List<UnfinishedSession> = withContext(Dispatchers.IO) {
         withTimeoutOrNull(INIT_WAIT_MS) { initialized.first { it } }
@@ -566,7 +566,7 @@ object EkaScribe {
     }
 
     /**
-     * Fails recordings not sent within 24 hours of being started and deletes their audio from the
+     * Fails recordings not sent within 48 hours of being started and deletes their audio from the
      * phone. Returns the pending uploads that expired, so the doctor can be told.
      */
     suspend fun expirePendingSessions(): List<String> = withContext(Dispatchers.IO) {

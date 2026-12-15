@@ -26,7 +26,7 @@ enum class ErrorCode {
      */
     PENDING_UPLOAD,
 
-    /** A pending recording was not uploaded within 24 hours; its audio was deleted. */
+    /** A pending recording was not uploaded within 48 hours; its audio was deleted. */
     PENDING_UPLOAD_EXPIRED,
     UNKNOWN
 }

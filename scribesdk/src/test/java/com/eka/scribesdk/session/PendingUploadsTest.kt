@@ -69,7 +69,7 @@ internal class PendingUploadsTest {
         session("analyzing", stage = TransactionStage.ANALYZING)
         session("server-failed", stage = TransactionStage.FAILURE)
         session("done", state = SessionState.COMPLETED, stage = TransactionStage.COMPLETED)
-        session("old", ageHours = 25)
+        session("old", ageHours = 49)
         session("active")
 
         val ids = pending.list(activeSessionId = "active").map { it.sessionId }.toSet()
@@ -125,8 +125,8 @@ internal class PendingUploadsTest {
     }
 
     @Test
-    fun `retry after 24 hours expires it and deletes the audio`() = runTest {
-        session("a", ageHours = 25)
+    fun `retry after 48 hours expires it and deletes the audio`() = runTest {
+        session("a", ageHours = 49)
         val file = File(chunks.getValue("a").single().filePath)
 
         val result = pending.retry("a")
@@ -139,10 +139,10 @@ internal class PendingUploadsTest {
 
     @Test
     fun `expireStale deletes old unsent audio and reports only ended recordings`() = runTest {
-        session("old-pending", ageHours = 25)
-        session("old-crashed", ageHours = 30, state = SessionState.RECORDING, stage = TransactionStage.STOP)
-        session("fresh", ageHours = 23)
-        session("old-done", ageHours = 48, state = SessionState.COMPLETED, stage = TransactionStage.COMPLETED)
+        session("old-pending", ageHours = 49)
+        session("old-crashed", ageHours = 54, state = SessionState.RECORDING, stage = TransactionStage.STOP)
+        session("fresh", ageHours = 47)
+        session("old-done", ageHours = 96, state = SessionState.COMPLETED, stage = TransactionStage.COMPLETED)
         val oldFiles = listOf("old-pending", "old-crashed").map { File(chunks.getValue(it).single().filePath) }
         val keptFiles = listOf("fresh", "old-done").map { File(chunks.getValue(it).single().filePath) }
 
