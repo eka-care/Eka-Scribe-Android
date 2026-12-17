@@ -61,6 +61,7 @@ private const val CONTEXT_TEMPLATE_ID = "__non_tmp_doc"
 
 // Mobile sessions get this system document; it is always shown as the one "Clinical Notes"
 private const val CLINICAL_NOTES_TEMPLATE = "clinical_notes_template"
+private const val EKA_EMR_TEMPLATE = "eka_emr_template"
 private const val CLINICAL_NOTES_NAME = "Clinical Notes"
 
 /** Id of the empty Context note shown when a session has no context yet; saving it creates one. */
@@ -136,7 +137,9 @@ internal fun GetSessionResponse.toScribeResultResponse(
                     )
                 }
             }
-            documentType != null && (documentType.contains("integration") || documentType.contains("eka_emr")) -> {
+            // The Eka EMR format made later (convert) is saved as a "custom" document; it is still the Eka EMR format
+            templateId == EKA_EMR_TEMPLATE ||
+                documentType != null && (documentType.contains("integration") || documentType.contains("eka_emr")) -> {
                 // System documents often come back empty (null, {}, {"prescription": {}}); those are
                 // not notes, except Clinical Notes, which is always shown (blank when empty)
                 val text = entry.get("data")?.takeIf { it.hasContent() }?.toPlainText(codec)
