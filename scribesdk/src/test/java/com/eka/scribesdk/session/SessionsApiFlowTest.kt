@@ -405,6 +405,55 @@ internal class SessionsApiFlowTest {
         assertEquals(33, additional["audio_duration"].asInt)
     }
 
+    @Test
+    fun `createSession says where the session was started`() = runTest {
+        val api = FakeSessionsApi().apply { createResponse = createdOk(); patchResponse = patchOk() }
+        val flow = flow(api, mockk(relaxed = true))
+
+        flow.createSession(SESSION_ID, config())
+        flow.createSession(SESSION_ID, config().copy(additionalData = mapOf("a_id" to "apt-1")))
+        flow.createSession(SESSION_ID, config().copy(additionalData = mapOf("a_id" to " ")))
+
+        assertEquals(
+            listOf("scribe" to SESSION_ID, "emr" to "apt-1", "scribe" to SESSION_ID),
+            api.createBodies.map { it["source"].asString to it["source_id"].asString }
+        )
+    }
+
+    @Test
+    fun `the patient's mobile is sent as a number, and left out when it isn't one`() = runTest {
+        val api = FakeSessionsApi().apply { createResponse = createdOk(); patchResponse = patchOk() }
+        val flow = flow(api, mockk(relaxed = true))
+
+        listOf("+91 98765-43210", "98XXXXXX10", "", "0", null).forEach { mobile ->
+            flow.createSession(SESSION_ID, config().copy(patientDetails = PatientDetail(name = "Asha", mobile = mobile)))
+        }
+
+        val sent = api.createBodies.map { it["patient_details"].asJsonObject["mobile"] }
+        assertTrue(sent.first().asJsonPrimitive.isNumber)
+        assertEquals(919876543210L, sent.first().asLong)
+        assertEquals(listOf(null, null, null, null), sent.drop(1))
+    }
+
+    @Test
+    fun `lists and booleans in additional_data keep their type after a restart`() = runTest {
+        val api = FakeSessionsApi().apply {
+            endResponse = netSuccess(EndSessionResponse(SESSION_ID, "processing", null, 1, null), code = 202)
+            patchResponse = patchOk()
+        }
+        val saved = """{"mode":"consultation","model_type":"pro","additional_data":""" +
+            """{"model_training_consent":false,"input_languages":[{"id":"hi","name":"Hindi"}]}}"""
+        val dm = mockk<DataManager>(relaxed = true)
+        coEvery { dm.getSession(SESSION_ID) } returns sessionsEntity(TransactionStage.COMMIT).copy(sessionMetadata = saved)
+        coEvery { dm.getAllChunks(SESSION_ID) } returns listOf(uploadedChunk(0).copy(durationMs = 5_000L))
+
+        flow(api, dm).endSession(SESSION_ID)
+
+        val sent = api.patchBodies.single()["additional_data"].asJsonObject
+        assertFalse(sent["model_training_consent"].asBoolean)
+        assertEquals("""[{"id":"hi","name":"Hindi"}]""", sent["input_languages"].toString())
+    }
+
     /** The server replaces additional_data on a PATCH: whatever is left out is erased there. */
     @Test
     fun `the PATCHes that touch additional_data keep what create sent`() = runTest {

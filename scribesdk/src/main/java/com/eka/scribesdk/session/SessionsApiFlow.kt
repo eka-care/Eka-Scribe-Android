@@ -57,6 +57,10 @@ internal class SessionsApiFlow(
         private const val AUDIO_DURATION = "audio_duration"
         private const val VISIT_ID = "visit_id"
 
+        private const val APPOINTMENT_ID = "a_id"
+        private const val SOURCE_EMR = "emr"
+        private const val SOURCE_SCRIBE = "scribe"
+
         // Same cadence as the web client: every 2s; give up after 2 minutes
         private const val POLL_INTERVAL_MS = 2_000L
         private const val POLL_TIMEOUT_MS = 120_000L
@@ -81,12 +85,15 @@ internal class SessionsApiFlow(
 
     /** `POST /sessions`; `PATCH session_mode` follows in the background. On success the stage moves to STOP. */
     suspend fun createSession(sessionId: String, sessionConfig: SessionConfig): TransactionResult {
+        val appointmentId = (sessionConfig.additionalData?.get(APPOINTMENT_ID) as? String)?.takeIf { it.isNotBlank() }
         val request = CreateSessionRequest(
             uploadType = UPLOAD_TYPE_CHUNKED,
             sessionId = sessionId,
             templates = toTemplateIds(sessionConfig),
             model = sessionConfig.modelType,
             languageHint = toLanguageHint(sessionConfig.languages),
+            source = if (appointmentId != null) SOURCE_EMR else SOURCE_SCRIBE,
+            sourceId = appointmentId ?: sessionId,
             patientDetails = toPatientDetails(pendingPatients[sessionId] ?: sessionConfig.patientDetails),
             additionalData = toAdditionalData(sessionConfig)
         )
@@ -439,20 +446,23 @@ internal class SessionsApiFlow(
             .ifEmpty { null }
 
     /** Same keys the web client sends; `oid` is indexed by the server. */
-    private fun toPatientDetails(patient: PatientDetail?): Map<String, String>? {
+    private fun toPatientDetails(patient: PatientDetail?): Map<String, Any>? {
         if (patient == null) return null
-        return buildMap<String, String> {
+        return buildMap<String, Any> {
             patient.patientId?.takeIf { it.isNotBlank() }?.let { put("oid", it) }
             patient.name?.takeIf { it.isNotBlank() }?.let { put("name", it) }
             patient.age?.let { put("age", it.toString()) }
             patient.biologicalSex?.takeIf { it.isNotBlank() }?.let { put("gender", it) }
+            // A number, as web sends it
+            patient.mobile?.takeIf { number -> number.none { it.isLetter() } }
+                ?.filter { it.isDigit() }?.toLongOrNull()?.takeIf { it > 0 }?.let { put("mobile", it) }
         }.ifEmpty { null }
     }
 
     /** Fields with no first-class slot in the create body travel in additional_data. */
-    private fun toAdditionalData(sessionConfig: SessionConfig): Map<String, String> =
-        buildMap<String, String> {
-            putAll(sessionConfig.additionalData.orEmpty().filterValues { it.isNotBlank() })
+    private fun toAdditionalData(sessionConfig: SessionConfig): Map<String, Any> =
+        buildMap<String, Any> {
+            putAll(sessionConfig.additionalData.orEmpty().filterValues { (it as? String)?.isBlank() != true })
             put("_flavour", flavour)
             put("sdk_version", BuildConfig.SDK_VERSION_NAME)
             appVersion?.takeIf { it.isNotBlank() }?.let { put("app_version", it) }

@@ -514,7 +514,8 @@ internal fun deserializeSessionConfig(metadataJson: String?, logger: Logger): Se
                     biologicalSex = it.biologicalSex,
                     name = it.name,
                     patientId = it.patientId,
-                    visitId = it.visitId
+                    visitId = it.visitId,
+                    mobile = it.mobile
                 )
             },
             section = request.section,

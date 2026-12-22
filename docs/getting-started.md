@@ -307,7 +307,7 @@ New sessions run on the EkaScribe Sessions API (`/voice/v1/sessions`, [docs](htt
 
 Details worth knowing:
 
-- **Create body:** up to 2 `templates` (extras are dropped), `language_hint` as ISO 639-1 codes (`en-IN` becomes `en`; `auto_detect` is kept), `patient_details` (`oid`, `name`, `age`, `gender`) and `additional_data` (`_flavour`, `sdk_version`, `app_version`, `speciality`, `section`, `visit_id`).
+- **Create body:** up to 2 `templates` (extras are dropped), `language_hint` as ISO 639-1 codes (`en-IN` becomes `en`; `auto_detect` is kept), `source` and `source_id` (the appointment when `additionalData` has an `a_id`, else the session itself), `patient_details` (`oid`, `name`, `age`, `gender`, `mobile`) and `additional_data` (`_flavour`, `sdk_version`, `app_version`, `speciality`, `section`, `visit_id`).
 - **Recovery is idempotent:** a 409 on create means an earlier attempt already created the session, and a 400 "already ended" on End Session means an earlier end succeeded. Both continue instead of failing.
 - **No full-audio upload.** The Sessions API only takes chunks, so a full-recording upload fails with a non-retryable error.
 
