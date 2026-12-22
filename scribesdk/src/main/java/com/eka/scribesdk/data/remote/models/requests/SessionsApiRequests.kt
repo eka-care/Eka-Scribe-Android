@@ -35,7 +35,7 @@ internal data class PatchSessionRequest(
     /** Same keys as the create body (oid, name, age, gender). */
     @SerializedName("patient_details")
     val patientDetails: Map<String, String>? = null,
-    /** Merged into the session's additional_data by the server. */
+    /** Replaces the session's whole additional_data, so send every key that should stay. */
     @SerializedName("additional_data")
     val additionalData: Map<String, Any>? = null
 )

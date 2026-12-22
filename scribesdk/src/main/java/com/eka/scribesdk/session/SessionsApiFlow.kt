@@ -139,7 +139,8 @@ internal class SessionsApiFlow(
             sessionMode = sessionConfig.mode,
             userStatus = USER_STATUS_RECORDING_STARTED,
             patientDetails = pendingPatient?.let { toPatientDetails(it) },
-            additionalData = pendingPatient?.visitId?.takeIf { it.isNotBlank() }?.let { mapOf(VISIT_ID to it) }
+            additionalData = pendingPatient?.visitId?.takeIf { it.isNotBlank() }
+                ?.let { toAdditionalData(sessionConfig) + (VISIT_ID to it) }
         )
         modePatches[sessionId] = ModePatch(
             modeRequest,
@@ -150,16 +151,15 @@ internal class SessionsApiFlow(
 
     /**
      * `additional_data.audio_duration` (seconds), as the web sends after End, so web can show the
-     * recording length. Best effort: failures are only logged.
+     * recording length. The PATCH replaces additional_data, so everything saved at create goes with
+     * it. Best effort: failures are only logged.
      */
     private suspend fun reportAudioDuration(sessionId: String) {
         try {
-            val durationMs = dataManager.getAllChunks(sessionId).sumOf { it.durationMs }
-            if (durationMs <= 0) return
-            val seconds = (durationMs + 500) / 1000
+            val seconds = recordedSeconds(sessionId) ?: return
             val result = patchSession(
                 sessionId,
-                PatchSessionRequest(additionalData = mapOf(AUDIO_DURATION to seconds))
+                PatchSessionRequest(additionalData = savedAdditionalData(sessionId) + (AUDIO_DURATION to seconds))
             )
             if (result is TransactionResult.Error) {
                 logger.warn(TAG, "audio_duration not saved for $sessionId: ${result.message}")
@@ -186,6 +186,14 @@ internal class SessionsApiFlow(
             )
         }
     }
+
+    private suspend fun recordedSeconds(sessionId: String): Long? =
+        dataManager.getAllChunks(sessionId).sumOf { it.durationMs }.takeIf { it > 0 }?.let { (it + 500) / 1000 }
+
+    /** What create sent in additional_data, from the session saved on this device. */
+    private suspend fun savedAdditionalData(sessionId: String): Map<String, Any> =
+        deserializeSessionConfig(dataManager.getSession(sessionId)?.sessionMetadata, logger)
+            ?.let { toAdditionalData(it) }.orEmpty()
 
     /** `POST /sessions/{id}/end`. Starts server-side processing; the stage moves to COMMIT. */
     suspend fun endSession(sessionId: String): TransactionResult {
@@ -290,6 +298,9 @@ internal class SessionsApiFlow(
      *
      * Before the session exists on the server (stage INIT: create not done yet, offline, or
      * pending recovery) the patient is kept and sent by createSession / its follow-up PATCH.
+     *
+     * The visit id is only sent for a session recorded on this device: the PATCH replaces
+     * additional_data, and the other keys of a session from elsewhere aren't known here.
      */
     suspend fun updatePatientDetails(sessionId: String, patient: PatientDetail): TransactionResult {
         // Empty patient = clear it, sent as patient_details: {} like the web SDK's remove
@@ -307,7 +318,14 @@ internal class SessionsApiFlow(
             sessionId,
             PatchSessionRequest(
                 patientDetails = details,
-                additionalData = patient.visitId?.takeIf { it.isNotBlank() }?.let { mapOf(VISIT_ID to it) }
+                additionalData = patient.visitId?.takeIf { it.isNotBlank() && stage != null }?.let { visitId ->
+                    buildMap {
+                        putAll(savedAdditionalData(sessionId))
+                        put(VISIT_ID, visitId)
+                        // Already saved once the session has ended
+                        if (stage != TransactionStage.STOP.name) recordedSeconds(sessionId)?.let { put(AUDIO_DURATION, it) }
+                    }
+                }
             )
         )
         if (result is TransactionResult.Success) pendingPatients.remove(sessionId, patient)

@@ -405,6 +405,34 @@ internal class SessionsApiFlowTest {
         assertEquals(33, additional["audio_duration"].asInt)
     }
 
+    /** The server replaces additional_data on a PATCH: whatever is left out is erased there. */
+    @Test
+    fun `the PATCHes that touch additional_data keep what create sent`() = runTest {
+        val api = FakeSessionsApi().apply {
+            endResponse = netSuccess(EndSessionResponse(SESSION_ID, "processing", null, 1, null), code = 202)
+            patchResponse = patchOk()
+        }
+        val saved = """{"mode":"consultation","model_type":"pro","speciality":"ent","patient_details":{"visit_id":"v-1"},""" +
+            """"additional_data":{"a_id":"apt-1","doctor_id":"doc-1"}}"""
+        val dm = mockk<DataManager>(relaxed = true)
+        coEvery { dm.getSession(SESSION_ID) } returns sessionsEntity(TransactionStage.COMMIT).copy(sessionMetadata = saved)
+        coEvery { dm.getAllChunks(SESSION_ID) } returns listOf(uploadedChunk(0).copy(durationMs = 5_000L))
+        val flow = flow(api, dm)
+
+        flow.endSession(SESSION_ID)
+        flow.updatePatientDetails(SESSION_ID, PatientDetail(name = "Asha", visitId = "v-2"))
+
+        val sent = api.patchBodies.map { it["additional_data"].asJsonObject }
+        assertEquals(listOf("v-1", "v-2"), sent.map { it["visit_id"].asString })
+        sent.forEach {
+            assertEquals("apt-1", it["a_id"].asString)
+            assertEquals("doc-1", it["doctor_id"].asString)
+            assertEquals("ent", it["speciality"].asString)
+            assertEquals("android", it["_flavour"].asString)
+            assertEquals(5, it["audio_duration"].asInt)
+        }
+    }
+
     @Test
     fun `endSession still succeeds when audio_duration cannot be saved`() = runTest {
         val api = FakeSessionsApi().apply {
