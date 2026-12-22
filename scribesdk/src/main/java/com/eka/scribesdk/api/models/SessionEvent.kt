@@ -76,5 +76,13 @@ enum class SessionEventName {
     FULL_AUDIO_GENERATED,
     FULL_AUDIO_GENERATION_FAILED,
     FULL_AUDIO_UPLOADED,
-    FULL_AUDIO_UPLOAD_FAILED
+    FULL_AUDIO_UPLOAD_FAILED,
+
+    // Publish (Review & publish). Same steps the web app tracks. Metadata: document_id, and
+    // reason / status_code on failures.
+    PUBLISH_REQUESTED,
+    PUBLISH_BLOCKED,
+    PUBLISH_SUCCESS,
+    PUBLISH_FAILED,
+    PUBLISH_VAULT_FORM_EXPIRED
 }

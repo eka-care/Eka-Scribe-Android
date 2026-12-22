@@ -115,6 +115,25 @@ internal class GetSessionResponseMapperTest {
         assertTrue(decode(integration.value).contains("paracetamol"))
     }
 
+    @Test
+    fun `eka emr format made later by a convert is still the eka emr format`() {
+        // The shape the server returns for a web session after Copy to Rx made the format
+        val result = response(
+            """[{"eka_emr_template": {"status": "success", "document_id": "ddf9", "document_type": "custom",
+                 "data": {"prescription": {"symptoms": [{"name": "Fever"}],
+                     "medications": [{"name": "Dolo 650"}], "language": "EN"}}}},
+               {"8dda5168": {"status": "success", "document_id": "b6a4", "document_type": "custom",
+                 "data": "## Eka EMR Template"}}]"""
+        ).toScribeResultResponse(JvmCodec)
+
+        val emr = result.data!!.templateResults!!.integration!!.single()!!
+        assertEquals("eka_emr_template", emr.templateId)
+        assertEquals(OutputType.EKA_EMR, emr.type)
+        val payload = JsonParser.parseString(decode(emr.value)).asJsonObject
+        assertEquals("Dolo 650", payload["prescription"].asJsonObject["medications"].asJsonArray[0].asJsonObject["name"].asString)
+        assertEquals(listOf("8dda5168"), result.data!!.templateResults!!.custom!!.map { it!!.templateId })
+    }
+
     private val mobileSessionTemplates = """[
         {"eka_emr_template": {"status": "success", "document_id": "d1", "document_type": "integration",
             "data": {"prescription": {}}}},

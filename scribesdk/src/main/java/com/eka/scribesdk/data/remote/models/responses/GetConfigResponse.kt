@@ -34,7 +34,26 @@ internal data class GetConfigResponse(
         var supportedLanguages: List<SupportedLanguageItem?>?,
         @SerializedName("supported_output_formats")
         var supportedOutputFormats: List<SupportedOutputFormat?>?,
+        /** Print settings: an image (`url`) or a blank margin, with `width`/`height` in `unit` (cm|mm). */
+        @SerializedName("header")
+        var header: PrintSection? = null,
+        @SerializedName("footer")
+        var footer: PrintSection? = null,
     ) {
+        @Keep
+        data class PrintSection(
+            @SerializedName("type")
+            var type: String?,
+            @SerializedName("url")
+            var url: String?,
+            @SerializedName("width")
+            var width: Double?,
+            @SerializedName("height")
+            var height: Double?,
+            @SerializedName("unit")
+            var unit: String?
+        )
+
         @Keep
         data class ConsultationModeItem(
             @SerializedName("desc")
@@ -132,6 +151,27 @@ internal fun GetConfigResponse.Data.MyTemplate.toOutputFormat(): ConfigOutputTem
 
 internal fun GetConfigResponse.Data.SupportedLanguageItem.toSupportedLanguage(): SupportedLanguage? {
     return id?.let { SupportedLanguage(id = it, name = name ?: "") }
+}
+
+/** Same as web's fetchPrintHeaderFooter: image URL for `type: image`, sizes in cm for both kinds. */
+internal fun GetConfigResponse.Data.toPrintHeaderFooter(): com.eka.scribesdk.api.models.PrintHeaderFooter =
+    com.eka.scribesdk.api.models.PrintHeaderFooter(
+        headerImageUrl = header?.imageUrl(),
+        footerImageUrl = footer?.imageUrl(),
+        headerWidth = header?.width?.let { cssCm(it, header?.unit) },
+        footerWidth = footer?.width?.let { cssCm(it, footer?.unit) },
+        headerHeight = header?.height?.let { cssCm(it, header?.unit) },
+        footerHeight = footer?.height?.let { cssCm(it, footer?.unit) },
+    )
+
+private fun GetConfigResponse.Data.PrintSection.imageUrl(): String? =
+    url?.takeIf { type.equals("image", ignoreCase = true) && it.isNotBlank() }
+
+/** Web always writes cm: mm values are divided by 10. */
+private fun cssCm(value: Double, unit: String?): String {
+    val cm = if (unit.equals("mm", ignoreCase = true)) value / 10 else value
+    val text = if (cm % 1.0 == 0.0) cm.toLong().toString() else cm.toString()
+    return "${text}cm"
 }
 
 internal fun GetConfigResponse.Data.toUserConfigs(): UserConfigs {
