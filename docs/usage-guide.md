@@ -66,11 +66,11 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("com.github.eka-care:Eka-Scribe-Android:4.5.0")
+    implementation("com.github.eka-care:Eka-Scribe-Android:4.5.1")
 }
 ```
 
-Replace `4.5.0` with the latest release tag from [GitHub releases](https://github.com/eka-care/Eka-Scribe-Android/releases).
+Replace `4.5.1` with the latest release tag from [GitHub releases](https://github.com/eka-care/Eka-Scribe-Android/releases).
 
 ---
 
@@ -948,7 +948,7 @@ lifecycleScope.launch {
 }
 ```
 
-`ScribeHistoryItem` key fields: `txnId`, `uuid`, `createdAt`, `mode`, `flavour`, `processingStatus`, `userStatus`, `patientDetails`
+`ScribeHistoryItem` key fields: `txnId`, `uuid`, `createdAt`, `mode`, `flavour`, `processingStatus`, `userStatus`, `patientDetails`, `audioDurationSec`, `doctorId`, `clinicId` (the last three are null when the server doesn't have them)
 
 **Linking past sessions and attaching documents** (session context, same as the web SDK):
 

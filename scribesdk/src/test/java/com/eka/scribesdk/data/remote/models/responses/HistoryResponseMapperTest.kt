@@ -129,4 +129,26 @@ internal class HistoryResponseMapperTest {
         assertEquals(41, items[2].patientDetails?.age)
         assertEquals("F", items[2].patientDetails?.biologicalSex)
     }
+
+    @Test
+    fun `additional data gives the recording length, doctor and clinic, and never fails the list`() {
+        val json = """
+            {"status": "success", "data": [
+              {"txn_id": "sc-1", "additional_data":
+                {"audio_duration": 172, "doctor_id": "do1", "clinic_id": "c1", "system_info": {"os": "mac"}}},
+              {"txn_id": "sc-2", "additional_data": {"audio_duration": "59.6", "doctor_id": "", "clinic_id": null}},
+              {"txn_id": "sc-3", "additional_data": {"audio_duration": 0, "doctor_id": {"id": "do1"}}},
+              {"txn_id": "sc-4", "additional_data": "none"},
+              {"txn_id": "sc-5", "additional_data": null},
+              {"txn_id": "a-6"}
+            ]}
+        """.trimIndent()
+
+        val items = com.google.gson.Gson().fromJson(json, HistoryResponse::class.java)
+            .data!!.map { it.toScribeHistoryItem() }
+
+        assertEquals(listOf(172L, 59L, null, null, null, null), items.map { it.audioDurationSec })
+        assertEquals(listOf("do1", null, null, null, null, null), items.map { it.doctorId })
+        assertEquals(listOf("c1", null, null, null, null, null), items.map { it.clinicId })
+    }
 }
