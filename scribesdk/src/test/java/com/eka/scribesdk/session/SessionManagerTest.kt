@@ -4,6 +4,7 @@ import android.content.Context
 import com.eka.scribesdk.api.EkaScribeCallback
 import com.eka.scribesdk.api.EkaScribeConfig
 import com.eka.scribesdk.api.models.ScribeError
+import com.eka.scribesdk.api.models.SessionConfig
 import com.eka.scribesdk.api.models.SessionEvent
 import com.eka.scribesdk.api.models.SessionEventName
 import com.eka.scribesdk.api.models.SessionState
@@ -266,6 +267,18 @@ internal class SessionManagerTest {
             } catch (e: ScribeException) {
                 assertEquals(ErrorCode.INVALID_STATE_TRANSITION, e.code)
             }
+        }
+    }
+
+    @Test
+    fun `start saves the additional data with the session, for a create that runs later`() = runTest {
+        val dm = mockk<DataManager>(relaxed = true)
+
+        createManagerWithSuccessInit(dm = dm)
+            .start(mockContext, SessionConfig(additionalData = mapOf("a_id" to "apt-1")))
+
+        coVerify(timeout = 2_000) {
+            dm.saveSession(match { it.sessionMetadata.orEmpty().contains(""""additional_data":{"a_id":"apt-1"}""") })
         }
     }
 

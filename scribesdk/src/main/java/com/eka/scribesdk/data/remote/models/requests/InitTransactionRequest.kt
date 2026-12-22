@@ -22,7 +22,10 @@ internal data class InitTransactionRequest(
     @SerializedName("model_type")
     val modelType: String,
     @SerializedName("patient_details")
-    val patientDetails: PatientDetails? = null
+    val patientDetails: PatientDetails? = null,
+    /** Kept with the saved session for a create that runs later; the legacy init call doesn't send it. */
+    @SerializedName("additional_data")
+    val additionalData: Map<String, String>? = null
 )
 
 @Keep

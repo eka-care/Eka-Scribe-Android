@@ -516,7 +516,8 @@ internal class TransactionManager(
                     )
                 },
                 section = request.section,
-                speciality = request.speciality
+                speciality = request.speciality,
+                additionalData = request.additionalData
             )
         } catch (e: Exception) {
             logger.error(TAG, "Failed to deserialize session config", e)

@@ -517,6 +517,7 @@ SessionResult
 | `patientDetails` | `PatientDetail?` | `null` | Optional patient context |
 | `section` | `String?` | `null` | Medical section filter |
 | `speciality` | `String?` | `null` | Medical speciality filter |
+| `additionalData` | `Map<String, String>?` | `null` | Extra `additional_data` fields, e.g. the appointment: `a_id`, `doctor_id`, `doctor_name`, `clinic_id` (Sessions API only) |
 
 ### OutputTemplate
 

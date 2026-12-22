@@ -18,7 +18,14 @@ data class SessionConfig(
     @SerializedName("section")
     val section: String? = null,
     @SerializedName("speciality")
-    val speciality: String? = null
+    val speciality: String? = null,
+    /**
+     * Extra fields for the session's `additional_data`, e.g. the appointment it is recorded for as
+     * web sends it: `a_id`, `doctor_id`, `doctor_name`, `clinic_id`. Blank values are left out, and
+     * the SDK's own fields win. Sessions API only.
+     */
+    @SerializedName("additionalData")
+    val additionalData: Map<String, String>? = null
 )
 
 @Keep

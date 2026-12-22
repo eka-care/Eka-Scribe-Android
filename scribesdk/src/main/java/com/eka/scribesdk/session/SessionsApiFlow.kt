@@ -434,6 +434,7 @@ internal class SessionsApiFlow(
     /** Fields with no first-class slot in the create body travel in additional_data. */
     private fun toAdditionalData(sessionConfig: SessionConfig): Map<String, String> =
         buildMap<String, String> {
+            putAll(sessionConfig.additionalData.orEmpty().filterValues { it.isNotBlank() })
             put("_flavour", flavour)
             put("sdk_version", BuildConfig.SDK_VERSION_NAME)
             appVersion?.takeIf { it.isNotBlank() }?.let { put("app_version", it) }
