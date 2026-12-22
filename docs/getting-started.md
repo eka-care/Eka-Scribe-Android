@@ -319,7 +319,7 @@ Details worth knowing:
 | `convertTransactionResult` | Process Template: `POST /voice/v1/sessions/{id}/process/template/{template_id}` returns 202 and a `document_id`, then `GET /voice/v1/sessions/{id}?document_id=` every 2 s (up to 60 tries) until that note finishes | `POST voice/api/v1/transaction/{id}/convert-to-template/{template_id}` |
 | `updateSessionResult` | Create/Update Document: `POST /voice/api/v1/documents` returns a pre-signed URL, then PUT the base64 text (`text/plain`) to it | `PATCH voice/api/v3/status/{id}` |
 | `getSessionAudioLink`, `downloadSessionAudio` | Get Session Audio: `GET /voice/v1/sessions/{id}/audio` returns a fresh pre-signed MP3 URL. 403 `audio_not_enabled` when full audio is off for the business; 404 while it is still being combined | Not available |
-| Templates, user configs, history | Unchanged (`voice/api/v1/template`, `voice/api/v2/config`, `voice/api/v2/transaction/history`) | Same |
+| Templates, user configs, history | Unchanged (`voice/api/v1/template`, `voice/api/v2/config/`, `voice/api/v2/transaction/history`) | Same |
 
 How a Sessions API result is shaped:
 
