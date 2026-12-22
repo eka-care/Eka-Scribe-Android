@@ -36,6 +36,9 @@ data class ScribeHistoryItem(
     /** Clinic the session was recorded in; null when none was set. */
     @SerializedName("clinicId")
     val clinicId: String? = null,
+    /** Appointment the session was recorded for; null when there was none. */
+    @SerializedName("appointmentId")
+    val appointmentId: String? = null,
 )
 
 @Keep

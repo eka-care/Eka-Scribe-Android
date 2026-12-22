@@ -85,5 +85,6 @@ internal fun HistoryItem.toScribeHistoryItem(): ScribeHistoryItem {
         audioDurationSec = additional("audio_duration")?.toDoubleOrNull()?.toLong()?.takeIf { it > 0 },
         doctorId = additional("doctor_id"),
         clinicId = additional("clinic_id"),
+        appointmentId = additional("a_id"),
     )
 }

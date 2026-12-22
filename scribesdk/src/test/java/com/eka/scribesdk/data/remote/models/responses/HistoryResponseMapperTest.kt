@@ -135,7 +135,7 @@ internal class HistoryResponseMapperTest {
         val json = """
             {"status": "success", "data": [
               {"txn_id": "sc-1", "additional_data":
-                {"audio_duration": 172, "doctor_id": "do1", "clinic_id": "c1", "system_info": {"os": "mac"}}},
+                {"audio_duration": 172, "doctor_id": "do1", "clinic_id": "c1", "a_id": "apt-1", "system_info": {"os": "mac"}}},
               {"txn_id": "sc-2", "additional_data": {"audio_duration": "59.6", "doctor_id": "", "clinic_id": null}},
               {"txn_id": "sc-3", "additional_data": {"audio_duration": 0, "doctor_id": {"id": "do1"}}},
               {"txn_id": "sc-4", "additional_data": "none"},
@@ -150,5 +150,6 @@ internal class HistoryResponseMapperTest {
         assertEquals(listOf(172L, 59L, null, null, null, null), items.map { it.audioDurationSec })
         assertEquals(listOf("do1", null, null, null, null, null), items.map { it.doctorId })
         assertEquals(listOf("c1", null, null, null, null, null), items.map { it.clinicId })
+        assertEquals(listOf("apt-1", null, null, null, null, null), items.map { it.appointmentId })
     }
 }

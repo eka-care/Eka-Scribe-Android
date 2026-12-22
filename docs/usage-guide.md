@@ -950,7 +950,7 @@ lifecycleScope.launch {
 }
 ```
 
-`ScribeHistoryItem` key fields: `txnId`, `uuid`, `createdAt`, `mode`, `flavour`, `processingStatus`, `userStatus`, `patientDetails`, `audioDurationSec`, `doctorId`, `clinicId` (the last three are null when the server doesn't have them)
+`ScribeHistoryItem` key fields: `txnId`, `uuid`, `createdAt`, `mode`, `flavour`, `processingStatus`, `userStatus`, `patientDetails`, `audioDurationSec`, `doctorId`, `clinicId`, `appointmentId` (the last four are null when the server doesn't have them)
 
 **Linking past sessions and attaching documents** (session context, same as the web SDK):
 
