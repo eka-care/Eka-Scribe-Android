@@ -95,6 +95,8 @@ internal fun JsonObject.toSessionDetails(sessionId: String): SessionDetails {
             status = d.primitiveString("status"),
         )
     }.orEmpty()
+    val additional = data.get("additional_data")?.takeIf { it.isJsonObject }?.asJsonObject
+    fun additional(key: String) = additional?.primitiveString(key)?.takeIf { it.isNotBlank() }
     return SessionDetails(
         sessionId = sessionId,
         patient = patient,
@@ -102,6 +104,9 @@ internal fun JsonObject.toSessionDetails(sessionId: String): SessionDetails {
         attachments = attachments,
         createdAtMs = createdAtSec?.let { it * 1000 },
         documents = documents,
+        appointmentId = additional("a_id"),
+        doctorId = additional("doctor_id"),
+        clinicId = additional("clinic_id"),
     )
 }
 

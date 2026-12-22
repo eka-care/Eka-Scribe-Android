@@ -76,15 +76,16 @@ internal interface ScribeApiService {
     @GET("voice/api/v1/template")
     suspend fun getTemplates(): NetworkResponse<TemplatesResponse, TemplatesResponse>
 
-    @PUT("voice/api/v2/config")
+    // The config address needs its last slash, as web has it: without it the server answers 404
+    @PUT("voice/api/v2/config/")
     suspend fun updateTemplates(
         @Body requestBody: UpdateTemplatesRequest
     ): NetworkResponse<UpdateTemplateResponse, UpdateTemplateResponse>
 
-    @GET("voice/api/v2/config")
+    @GET("voice/api/v2/config/")
     suspend fun getUserConfig(): NetworkResponse<GetConfigResponse, GetConfigResponse>
 
-    @PUT("voice/api/v2/config")
+    @PUT("voice/api/v2/config/")
     suspend fun updateUserConfig(
         @Body request: UpdateUserConfigRequest
     ): NetworkResponse<UpdateUserConfigResponse, UpdateUserConfigResponse>
