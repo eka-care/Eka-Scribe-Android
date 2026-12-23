@@ -26,10 +26,13 @@ import com.eka.scribesdk.encoder.AudioFormat
 import com.google.gson.Gson
 import com.haroldadmin.cnradapter.NetworkResponse
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 
 internal class TransactionManager(
@@ -51,6 +54,12 @@ internal class TransactionManager(
     }
 
     private val gson = Gson()
+
+    /** One upload loop per session: going online during the visit and End can both start one. */
+    private val uploadLocks = ConcurrentHashMap<String, Mutex>()
+
+    /** Chunks the server refused for good (not a network or server problem). */
+    private val refusedChunks: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** True when this session was created on the Sessions API (decided per session, not by the flag). */
     suspend fun usesSessionsApi(sessionId: String): Boolean =
@@ -347,11 +356,19 @@ internal class TransactionManager(
      * Retry uploading any failed chunks for the given session.
      * Also resets and retries chunks whose retry count has been exhausted
      * (e.g. from a previous network outage).
-     * Returns true if all chunks are now uploaded.
+     * Returns true if all chunks are now uploaded. If another call is uploading this session's
+     * chunks, waits for it and sends only what it left.
      */
-    suspend fun retryFailedUploads(sessionId: String): Boolean {
-        // Clear in-flight cache for retries
-        chunkUploader.clearCache()
+    suspend fun retryFailedUploads(sessionId: String): Boolean =
+        uploadLocks.getOrPut(sessionId) { Mutex() }.withLock { uploadRemaining(sessionId) }
+
+    /** Audio not uploaded yet that a later try can still send. */
+    suspend fun hasAudioToSend(sessionId: String): Boolean =
+        dataManager.getAllChunks(sessionId).any {
+            it.uploadState != UploadState.SUCCESS.name && it.chunkId !in refusedChunks && File(it.filePath).exists()
+        }
+
+    private suspend fun uploadRemaining(sessionId: String): Boolean {
         val allChunks = dataManager.getAllChunks(sessionId = sessionId)
         val allChunksToRetry = allChunks.filterNot { it.uploadState == UploadState.SUCCESS.name }
 
@@ -398,6 +415,7 @@ internal class TransactionManager(
 
                 is UploadResult.Failure -> {
                     dataManager.markFailed(chunk.chunkId)
+                    if (result.isRetryable) refusedChunks.remove(chunk.chunkId) else refusedChunks.add(chunk.chunkId)
                     logger.warn(TAG, "Retry upload failed: ${chunk.chunkId} - ${result.error}")
                 }
             }
@@ -411,7 +429,8 @@ internal class TransactionManager(
      *
      * @param force If true, proceed with stop/commit even if some chunks
      *              failed to upload. If false, returns an error when not
-     *              all chunks are uploaded.
+     *              all chunks are uploaded. On the Sessions API, audio that can still be sent
+     *              is never left out: force only skips chunks that are refused or missing.
      */
     suspend fun checkAndProgress(
         sessionId: String,
@@ -447,6 +466,10 @@ internal class TransactionManager(
                     return TransactionResult.Error(
                         "Not all audio chunks were uploaded. Use forceCommit=true to proceed with partial upload."
                     )
+                }
+                if (!allUploaded && usesSessionsApi(sessionId) && hasAudioToSend(sessionId)) {
+                    logger.warn(TAG, "Audio left to send for session: $sessionId, not ending it yet")
+                    return TransactionResult.Error("Some audio is not uploaded yet.", isRetryable = true)
                 }
                 if (!allUploaded) {
                     logger.warn(
@@ -533,7 +556,9 @@ sealed class TransactionResult {
     data class Error(
         val message: String,
         /** The request never reached the server (offline, DNS, timeout): retry when back online. */
-        val isNetworkError: Boolean = false
+        val isNetworkError: Boolean = false,
+        /** Reached the network but can work later: the server is down or busy, or audio is left to send. */
+        val isRetryable: Boolean = false
     ) : TransactionResult()
 }
 

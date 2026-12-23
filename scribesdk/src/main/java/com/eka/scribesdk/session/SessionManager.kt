@@ -68,7 +68,7 @@ internal class SessionManager(
         /** While recording offline, how often to try creating the session on the server. */
         internal var OFFLINE_CREATE_RETRY_MS = 15_000L
         internal const val PENDING_UPLOAD_MESSAGE =
-            "No internet. The recording is saved and will upload when you're back online."
+            "Couldn't upload now. The recording is saved and will upload when you're back online."
         private val deferredUploadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
@@ -195,6 +195,7 @@ internal class SessionManager(
                     uploadStage = TransactionStage.INIT.name,
                     folderName = folderName,
                     sessionMetadata = metadataJson,
+                    ownerId = ekaScribeConfig.ownerId(),
                     apiFlow = ApiFlow.forNewSession(ekaScribeConfig.useSessionsApi)
                 )
                 dataManager.saveSession(session)
@@ -421,7 +422,11 @@ internal class SessionManager(
                 )
 
                 // 4. Check uploads BEFORE calling stop API to avoid server-side inconsistency
-                if (!allUploaded && !isOnline()) {
+                // Audio that can still be sent waits, also when the phone says it's online (Wi-Fi
+                // without internet, a weak signal): a note from part of the audio is worse
+                val canStillSend = !allUploaded && transactionManager.usesSessionsApi(sessionId) &&
+                    transactionManager.hasAudioToSend(sessionId)
+                if (!allUploaded && (canStillSend || !isOnline())) {
                     pendingUpload(sessionId, emitter)
                     return@launch
                 }
@@ -708,7 +713,7 @@ internal class SessionManager(
         val sessionsApi = transactionManager.usesSessionsApi(sessionId)
         val createLabel = SessionLifecycleEvents.createLabel(sessionsApi)
         val result = transactionManager.initTransaction(sessionId, config, folderName)
-        if (result is TransactionResult.Error && result.isNetworkError) {
+        if (result is TransactionResult.Error && (result.isNetworkError || result.isRetryable)) {
             pendingUpload(sessionId, emitter)
             return false
         }
@@ -766,7 +771,7 @@ internal class SessionManager(
                     return
                 }
                 // Refused by the server: stop() reports it when the doctor ends the visit
-                result is TransactionResult.Error && !result.isNetworkError -> return
+                result is TransactionResult.Error && !result.isNetworkError && !result.isRetryable -> return
             }
         }
     }

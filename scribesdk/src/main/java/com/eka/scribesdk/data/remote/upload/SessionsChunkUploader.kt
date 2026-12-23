@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.eka.scribesdk.common.logging.Logger
+import com.eka.scribesdk.common.util.isTemporaryError
 import com.eka.scribesdk.data.remote.models.responses.readableMessage
 import com.eka.scribesdk.data.remote.services.SessionsApiService
 import com.haroldadmin.cnradapter.NetworkResponse
@@ -53,7 +54,7 @@ internal class SessionsChunkUploader(
 
         if (!inFlight.add(metadata.chunkId)) {
             logger.debug(TAG, "Chunk already in-flight, skipping: ${metadata.chunkId}")
-            return UploadResult.Failure(error = "Chunk already being uploaded", isRetryable = false)
+            return UploadResult.Failure(error = "Chunk already being uploaded", isRetryable = true)
         }
 
         return try {
@@ -109,8 +110,8 @@ internal class SessionsChunkUploader(
             is NetworkResponse.ServerError -> {
                 val code = response.code
                 val message = response.body.readableMessage("Upload failed (HTTP $code)")
-                // 5xx and 429 are temporary; other 4xx (session ended, bad format, 413 too large) are not
-                val retryable = code == null || code >= 500 || code == 429
+                // Other 4xx (session ended, bad format, 413 too large) are not temporary
+                val retryable = isTemporaryError(code)
                 logger.warn(TAG, "Upload server error $code: ${metadata.chunkId} - $message")
                 UploadResult.Failure(message, isRetryable = retryable)
             }

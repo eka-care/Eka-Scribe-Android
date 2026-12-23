@@ -36,8 +36,9 @@ internal class PendingUploadsTest {
         }
     }
     private val tm = mockk<TransactionManager>(relaxed = true)
+    private var signedIn: String? = null
     private val pending = PendingUploads(
-        dm, tm, object : TimeProvider { override fun nowMillis() = now }, NoOpLogger
+        dm, tm, object : TimeProvider { override fun nowMillis() = now }, NoOpLogger, { signedIn }
     )
 
     private fun session(
@@ -153,6 +154,34 @@ internal class PendingUploadsTest {
         assertTrue(keptFiles.all { it.exists() })
         assertEquals(SessionState.ERROR.name, sessions.getValue("old-crashed").state)
         assertEquals(SessionState.PROCESSING.name, sessions.getValue("fresh").state)
+    }
+
+    @Test
+    fun `a recording is only listed for and sent by the doctor who made it`() = runTest {
+        session("riya")
+        sessions["riya"] = sessions.getValue("riya").copy(ownerId = "doctor-a")
+        coEvery { tm.checkAndProgress("riya", any(), any()) } returns TransactionResult.Success()
+
+        for (other in listOf("doctor-b", null)) {
+            signedIn = other
+            assertTrue(pending.list(null).isEmpty())
+            assertTrue(pending.retry("riya") is PendingUploadResult.Waiting)
+        }
+        coVerify(exactly = 0) { tm.checkAndProgress(any(), any(), any()) }
+
+        signedIn = "doctor-a"
+        assertEquals(listOf("riya"), pending.list(null).map { it.sessionId })
+        assertEquals(PendingUploadResult.Ready, pending.retry("riya"))
+    }
+
+    @Test
+    fun `a server that is down at the create keeps the recording waiting`() = runTest {
+        session("a")
+        coEvery { tm.checkAndProgress("a", any(), any()) } returns
+            TransactionResult.Error("Create session failed", isRetryable = true)
+
+        assertTrue(pending.retry("a") is PendingUploadResult.Waiting)
+        assertEquals(listOf("a"), pending.list(null).map { it.sessionId })
     }
 
     private object NoOpLogger : Logger {

@@ -7,6 +7,7 @@ import com.eka.scribesdk.common.util.TimeProvider
 import com.eka.scribesdk.data.DataManager
 import com.eka.scribesdk.data.local.db.entity.SessionEntity
 import com.eka.scribesdk.data.local.db.entity.TransactionStage
+import com.eka.scribesdk.data.local.db.entity.belongsTo
 import java.io.File
 
 /**
@@ -19,6 +20,8 @@ internal class PendingUploads(
     private val transactionManager: TransactionManager,
     private val timeProvider: TimeProvider,
     private val logger: Logger,
+    /** The user signed in now, see [com.eka.scribesdk.api.EkaScribeConfig.ownerId]. */
+    private val ownerId: () -> String? = { null },
     private val maxAgeMs: Long = MAX_AGE_MS
 ) {
     companion object {
@@ -39,19 +42,23 @@ internal class PendingUploads(
      * Ended by the doctor (PROCESSING), younger than [maxAgeMs]: audio not sent yet, or sent and
      * ended but the note not fetched (ANALYZING, e.g. the network dropped while waiting for it).
      */
-    suspend fun list(activeSessionId: String?): List<SessionEntity> =
-        dataManager.getAllSessions().filter {
-            it.sessionId != activeSessionId &&
+    suspend fun list(activeSessionId: String?): List<SessionEntity> {
+        val owner = ownerId()
+        return dataManager.getAllSessions().filter {
+            it.sessionId != activeSessionId && it.belongsTo(owner) &&
                 it.state == SessionState.PROCESSING.name &&
                 !isExpired(it) &&
                 (it.uploadStage == TransactionStage.ANALYZING.name ||
                     (it.uploadStage in WAITING_STAGES && dataManager.getAllChunks(it.sessionId).isNotEmpty()))
         }
+    }
 
     /** Sends a pending recording again: create (if needed), upload, end, wait for the note. */
     suspend fun retry(sessionId: String): PendingUploadResult {
         val session = dataManager.getSession(sessionId)
             ?: return PendingUploadResult.Failed("Session not found")
+        // Sent with the login of whoever is signed in: another user's recording would end up in their account
+        if (!session.belongsTo(ownerId())) return PendingUploadResult.Waiting("Recorded by another user")
         when (session.uploadStage) {
             TransactionStage.COMPLETED.name -> return PendingUploadResult.Ready
             TransactionStage.FAILURE.name, TransactionStage.ERROR.name ->
@@ -75,8 +82,9 @@ internal class PendingUploads(
                 PendingUploadResult.Ready
             }
 
-            // Reached the server, which refused to create it (e.g. no plan or free sessions left)
-            result is TransactionResult.Error && !result.isNetworkError &&
+            // The server refused to create it (e.g. no plan or free sessions left). A server that is
+            // down or busy didn't: the recording keeps waiting
+            result is TransactionResult.Error && !result.isNetworkError && !result.isRetryable &&
                 stage == TransactionStage.INIT.name -> {
                 logger.warn(TAG, "Server refused pending session $sessionId: ${result.message}")
                 dataManager.updateUploadStage(sessionId, TransactionStage.FAILURE.name)
@@ -90,7 +98,7 @@ internal class PendingUploads(
 
     /**
      * Fails recordings that were never sent within [maxAgeMs] and deletes their audio files.
-     * Returns the ones the doctor had ended (pending uploads), to tell them.
+     * Returns the ones the signed-in doctor had ended (pending uploads), to tell them.
      */
     suspend fun expireStale(activeSessionId: String?): List<SessionEntity> {
         val unsent = setOf(
@@ -102,7 +110,7 @@ internal class PendingUploads(
                     it.uploadStage in WAITING_STAGES && isExpired(it)
             }
             .onEach { expire(it) }
-            .filter { it.state == SessionState.PROCESSING.name }
+            .filter { it.state == SessionState.PROCESSING.name && it.belongsTo(ownerId()) }
     }
 
     private suspend fun expire(session: SessionEntity) {

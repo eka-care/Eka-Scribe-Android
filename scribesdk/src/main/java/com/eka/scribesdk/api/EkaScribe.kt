@@ -28,6 +28,7 @@ import com.eka.scribesdk.api.models.SessionData
 import com.eka.scribesdk.api.models.SessionResult
 import com.eka.scribesdk.api.models.SessionState
 import com.eka.scribesdk.data.local.db.entity.TransactionStage
+import com.eka.scribesdk.data.local.db.entity.belongsTo
 import com.eka.scribesdk.session.RecordingGuard
 import com.eka.scribesdk.api.models.UnfinishedSession
 import com.eka.scribesdk.data.local.db.entity.SessionEntity
@@ -351,7 +352,7 @@ object EkaScribe {
         ).also {
             it.setCallback(callback)
         }
-        pendingUploads = PendingUploads(dm, txnManager, timeProvider, logger)
+        pendingUploads = PendingUploads(dm, txnManager, timeProvider, logger, config.ownerId)
 
         // Microphone foreground service while recording / paused, so the mic keeps working with
         // the app in the background or the screen locked (Android silences it otherwise)
@@ -519,9 +520,10 @@ object EkaScribe {
         val dm = dataManager ?: return@withContext emptyList()
         val active = sessionManager?.currentSessionId
         val since = System.currentTimeMillis() - UNFINISHED_MAX_AGE_MS
+        val owner = config?.ownerId?.invoke()
         dm.getAllSessions()
             .filter {
-                it.sessionId != active && it.createdAt >= since &&
+                it.sessionId != active && it.createdAt >= since && it.belongsTo(owner) &&
                     it.state == SessionState.RECORDING.name &&
                     // INIT: started offline, never created on the server
                     (it.uploadStage == TransactionStage.STOP.name || it.uploadStage == TransactionStage.INIT.name)
@@ -690,7 +692,10 @@ object EkaScribe {
      *
      * @param sessionId The session to retry
      * @param forceCommit If true, proceed with stop/commit even if some
-     *                    chunks failed to upload. Default is false.
+     *                    chunks failed to upload. Default is false. On the Sessions API only
+     *                    audio that can never be sent (refused by the server, or its file is gone)
+     *                    is left out; if the rest could still be sent, this returns an error with
+     *                    [TransactionResult.Error.isRetryable] and nothing is ended.
      */
     suspend fun retrySession(sessionId: String, forceCommit: Boolean = false): TransactionResult {
         val txnManager = transactionManager

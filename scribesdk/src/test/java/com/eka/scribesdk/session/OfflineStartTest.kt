@@ -221,6 +221,34 @@ internal class OfflineStartTest {
         assertEquals(SessionState.RECORDING, manager.currentState)
     }
 
+    @Test
+    fun `audio left to send at end waits, also when the phone says it is online`() = runTest {
+        stage = TransactionStage.STOP.name
+        online = true
+        coEvery { tm.initTransaction(any(), any(), any()) } returns TransactionResult.Success()
+        coEvery { tm.retryFailedUploads(any()) } returns false
+        coEvery { tm.hasAudioToSend(any()) } returns true
+        val manager = manager()
+        manager.start(context)
+        manager.stop()
+
+        assertEquals(ErrorCode.PENDING_UPLOAD, failure().code)
+        coVerify(exactly = 0) { tm.stopTransaction(any()) }
+    }
+
+    @Test
+    fun `server down at end after an offline start leaves it pending`() = runTest {
+        coEvery { tm.initTransaction(any(), any(), any()) } returnsMany listOf(
+            networkError, TransactionResult.Error("Create session failed", isRetryable = true)
+        )
+        val manager = manager()
+        manager.start(context)
+        online = true
+        manager.stop()
+
+        assertEquals(ErrorCode.PENDING_UPLOAD, failure().code)
+    }
+
     private object NoOpLogger : Logger {
         override fun debug(tag: String, message: String) {}
         override fun info(tag: String, message: String) {}

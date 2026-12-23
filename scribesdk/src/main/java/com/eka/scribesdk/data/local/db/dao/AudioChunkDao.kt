@@ -21,10 +21,11 @@ internal interface AudioChunkDao {
     @Query("SELECT * FROM scribe_audio_chunk_table WHERE chunk_id = :chunkId")
     suspend fun getByChunkId(chunkId: String): AudioChunkEntity?
 
-    @Query("UPDATE scribe_audio_chunk_table SET upload_state = :state WHERE chunk_id = :chunkId")
+    /** An uploaded chunk stays uploaded (its file is deleted), whatever a second upload of it reports. */
+    @Query("UPDATE scribe_audio_chunk_table SET upload_state = :state WHERE chunk_id = :chunkId AND upload_state != 'SUCCESS'")
     suspend fun updateState(chunkId: String, state: String)
 
-    @Query("UPDATE scribe_audio_chunk_table SET upload_state = :state, retry_count = retry_count + 1 WHERE chunk_id = :chunkId")
+    @Query("UPDATE scribe_audio_chunk_table SET upload_state = :state, retry_count = retry_count + 1 WHERE chunk_id = :chunkId AND upload_state != 'SUCCESS'")
     suspend fun updateStateAndIncrementRetry(chunkId: String, state: String)
 
     @Query("DELETE FROM scribe_audio_chunk_table WHERE session_id = :sessionId")

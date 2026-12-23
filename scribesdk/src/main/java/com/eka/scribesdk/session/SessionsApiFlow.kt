@@ -7,6 +7,7 @@ import com.eka.scribesdk.api.models.SessionConfig
 import com.eka.scribesdk.api.models.SessionEvent
 import com.eka.scribesdk.api.models.SessionEventName
 import com.eka.scribesdk.common.logging.Logger
+import com.eka.scribesdk.common.util.isTemporaryError
 import com.eka.scribesdk.data.DataManager
 import com.eka.scribesdk.data.local.db.entity.TransactionStage
 import com.eka.scribesdk.data.remote.models.requests.CreateSessionRequest
@@ -119,7 +120,7 @@ internal class SessionsApiFlow(
                 } else {
                     val message = response.body.readableMessage("Create session failed")
                     logger.error(TAG, "Create session server error ${response.code}: $sessionId - $message")
-                    return TransactionResult.Error(message)
+                    return TransactionResult.Error(message, isRetryable = isTemporaryError(response.code))
                 }
             }
 
@@ -129,8 +130,9 @@ internal class SessionsApiFlow(
             }
 
             is NetworkResponse.UnknownError -> {
+                // Not a reply from our server (e.g. a Wi-Fi login page): it refused nothing
                 logger.error(TAG, "Create session unknown error: $sessionId", response.error)
-                return TransactionResult.Error("Unknown error: ${response.error.message}")
+                return TransactionResult.Error("Unknown error: ${response.error.message}", isRetryable = true)
             }
         }
 
