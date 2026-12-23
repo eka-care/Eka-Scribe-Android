@@ -423,7 +423,7 @@ internal class TransactionManager(
 
         return when (TransactionStage.valueOf(session.uploadStage)) {
             TransactionStage.INIT -> {
-                val config = sessionConfig ?: deserializeSessionConfig(session.sessionMetadata)
+                val config = sessionConfig ?: deserializeSessionConfig(session.sessionMetadata, logger)
                 ?: return TransactionResult.Error("No session config available for recovery")
 
                 val folderName = session.folderName
@@ -490,38 +490,41 @@ internal class TransactionManager(
             }
         }
     }
+}
 
-    private fun deserializeSessionConfig(metadataJson: String?): SessionConfig? {
-        if (metadataJson == null) return null
-        return try {
-            val request = gson.fromJson(metadataJson, InitTransactionRequest::class.java)
-            SessionConfig(
-                languages = request.inputLanguage ?: listOf("en-IN"),
-                mode = request.mode,
-                modelType = request.modelType,
-                outputTemplates = request.outputFormatTemplate?.map {
-                    OutputTemplate(
-                        templateId = it.templateId ?: "",
-                        templateType = it.type,
-                        templateName = it.name
-                    )
-                },
-                patientDetails = request.patientDetails?.let {
-                    PatientDetail(
-                        age = it.age,
-                        biologicalSex = it.biologicalSex,
-                        name = it.name,
-                        patientId = it.patientId,
-                        visitId = it.visitId
-                    )
-                },
-                section = request.section,
-                speciality = request.speciality
-            )
-        } catch (e: Exception) {
-            logger.error(TAG, "Failed to deserialize session config", e)
-            null
-        }
+/** The config a session was started with, from its saved metadata; null when it can't be read. */
+internal fun deserializeSessionConfig(metadataJson: String?, logger: Logger): SessionConfig? {
+    if (metadataJson == null) return null
+    return try {
+        val request = Gson().fromJson(metadataJson, InitTransactionRequest::class.java)
+        SessionConfig(
+            languages = request.inputLanguage ?: listOf("en-IN"),
+            mode = request.mode,
+            modelType = request.modelType,
+            outputTemplates = request.outputFormatTemplate?.map {
+                OutputTemplate(
+                    templateId = it.templateId ?: "",
+                    templateType = it.type,
+                    templateName = it.name
+                )
+            },
+            patientDetails = request.patientDetails?.let {
+                PatientDetail(
+                    age = it.age,
+                    biologicalSex = it.biologicalSex,
+                    name = it.name,
+                    patientId = it.patientId,
+                    visitId = it.visitId,
+                    mobile = it.mobile
+                )
+            },
+            section = request.section,
+            speciality = request.speciality,
+            additionalData = request.additionalData
+        )
+    } catch (e: Exception) {
+        logger.error("TransactionManager", "Failed to deserialize session config", e)
+        null
     }
 }
 

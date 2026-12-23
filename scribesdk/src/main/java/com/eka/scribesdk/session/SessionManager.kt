@@ -178,9 +178,11 @@ internal class SessionManager(
                             biologicalSex = it.biologicalSex,
                             name = it.name,
                             patientId = it.patientId,
-                            visitId = it.visitId
+                            visitId = it.visitId,
+                            mobile = it.mobile
                         )
-                    }
+                    },
+                    additionalData = sessionConfig.additionalData
                 )
                 val metadataJson = Gson().toJson(initRequest)
 

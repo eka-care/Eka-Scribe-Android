@@ -57,6 +57,10 @@ internal class SessionsApiFlow(
         private const val AUDIO_DURATION = "audio_duration"
         private const val VISIT_ID = "visit_id"
 
+        private const val APPOINTMENT_ID = "a_id"
+        private const val SOURCE_EMR = "emr"
+        private const val SOURCE_SCRIBE = "scribe"
+
         // Same cadence as the web client: every 2s; give up after 2 minutes
         private const val POLL_INTERVAL_MS = 2_000L
         private const val POLL_TIMEOUT_MS = 120_000L
@@ -81,12 +85,15 @@ internal class SessionsApiFlow(
 
     /** `POST /sessions`; `PATCH session_mode` follows in the background. On success the stage moves to STOP. */
     suspend fun createSession(sessionId: String, sessionConfig: SessionConfig): TransactionResult {
+        val appointmentId = (sessionConfig.additionalData?.get(APPOINTMENT_ID) as? String)?.takeIf { it.isNotBlank() }
         val request = CreateSessionRequest(
             uploadType = UPLOAD_TYPE_CHUNKED,
             sessionId = sessionId,
             templates = toTemplateIds(sessionConfig),
             model = sessionConfig.modelType,
             languageHint = toLanguageHint(sessionConfig.languages),
+            source = if (appointmentId != null) SOURCE_EMR else SOURCE_SCRIBE,
+            sourceId = appointmentId ?: sessionId,
             patientDetails = toPatientDetails(pendingPatients[sessionId] ?: sessionConfig.patientDetails),
             additionalData = toAdditionalData(sessionConfig)
         )
@@ -139,7 +146,8 @@ internal class SessionsApiFlow(
             sessionMode = sessionConfig.mode,
             userStatus = USER_STATUS_RECORDING_STARTED,
             patientDetails = pendingPatient?.let { toPatientDetails(it) },
-            additionalData = pendingPatient?.visitId?.takeIf { it.isNotBlank() }?.let { mapOf(VISIT_ID to it) }
+            additionalData = pendingPatient?.visitId?.takeIf { it.isNotBlank() }
+                ?.let { toAdditionalData(sessionConfig) + (VISIT_ID to it) }
         )
         modePatches[sessionId] = ModePatch(
             modeRequest,
@@ -150,16 +158,15 @@ internal class SessionsApiFlow(
 
     /**
      * `additional_data.audio_duration` (seconds), as the web sends after End, so web can show the
-     * recording length. Best effort: failures are only logged.
+     * recording length. The PATCH replaces additional_data, so everything saved at create goes with
+     * it. Best effort: failures are only logged.
      */
     private suspend fun reportAudioDuration(sessionId: String) {
         try {
-            val durationMs = dataManager.getAllChunks(sessionId).sumOf { it.durationMs }
-            if (durationMs <= 0) return
-            val seconds = (durationMs + 500) / 1000
+            val seconds = recordedSeconds(sessionId) ?: return
             val result = patchSession(
                 sessionId,
-                PatchSessionRequest(additionalData = mapOf(AUDIO_DURATION to seconds))
+                PatchSessionRequest(additionalData = savedAdditionalData(sessionId) + (AUDIO_DURATION to seconds))
             )
             if (result is TransactionResult.Error) {
                 logger.warn(TAG, "audio_duration not saved for $sessionId: ${result.message}")
@@ -186,6 +193,14 @@ internal class SessionsApiFlow(
             )
         }
     }
+
+    private suspend fun recordedSeconds(sessionId: String): Long? =
+        dataManager.getAllChunks(sessionId).sumOf { it.durationMs }.takeIf { it > 0 }?.let { (it + 500) / 1000 }
+
+    /** What create sent in additional_data, from the session saved on this device. */
+    private suspend fun savedAdditionalData(sessionId: String): Map<String, Any> =
+        deserializeSessionConfig(dataManager.getSession(sessionId)?.sessionMetadata, logger)
+            ?.let { toAdditionalData(it) }.orEmpty()
 
     /** `POST /sessions/{id}/end`. Starts server-side processing; the stage moves to COMMIT. */
     suspend fun endSession(sessionId: String): TransactionResult {
@@ -292,6 +307,9 @@ internal class SessionsApiFlow(
      *
      * Before the session exists on the server (stage INIT: create not done yet, offline, or
      * pending recovery) the patient is kept and sent by createSession / its follow-up PATCH.
+     *
+     * The visit id is only sent for a session recorded on this device: the PATCH replaces
+     * additional_data, and the other keys of a session from elsewhere aren't known here.
      */
     suspend fun updatePatientDetails(sessionId: String, patient: PatientDetail): TransactionResult {
         // Empty patient = clear it, sent as patient_details: {} like the web SDK's remove
@@ -309,7 +327,14 @@ internal class SessionsApiFlow(
             sessionId,
             PatchSessionRequest(
                 patientDetails = details,
-                additionalData = patient.visitId?.takeIf { it.isNotBlank() }?.let { mapOf(VISIT_ID to it) }
+                additionalData = patient.visitId?.takeIf { it.isNotBlank() && stage != null }?.let { visitId ->
+                    buildMap {
+                        putAll(savedAdditionalData(sessionId))
+                        put(VISIT_ID, visitId)
+                        // Already saved once the session has ended
+                        if (stage != TransactionStage.STOP.name) recordedSeconds(sessionId)?.let { put(AUDIO_DURATION, it) }
+                    }
+                }
             )
         )
         if (result is TransactionResult.Success) pendingPatients.remove(sessionId, patient)
@@ -423,19 +448,23 @@ internal class SessionsApiFlow(
             .ifEmpty { null }
 
     /** Same keys the web client sends; `oid` is indexed by the server. */
-    private fun toPatientDetails(patient: PatientDetail?): Map<String, String>? {
+    private fun toPatientDetails(patient: PatientDetail?): Map<String, Any>? {
         if (patient == null) return null
-        return buildMap<String, String> {
+        return buildMap<String, Any> {
             patient.patientId?.takeIf { it.isNotBlank() }?.let { put("oid", it) }
             patient.name?.takeIf { it.isNotBlank() }?.let { put("name", it) }
             patient.age?.let { put("age", it.toString()) }
             patient.biologicalSex?.takeIf { it.isNotBlank() }?.let { put("gender", it) }
+            // A number, as web sends it
+            patient.mobile?.takeIf { number -> number.none { it.isLetter() } }
+                ?.filter { it.isDigit() }?.toLongOrNull()?.takeIf { it > 0 }?.let { put("mobile", it) }
         }.ifEmpty { null }
     }
 
     /** Fields with no first-class slot in the create body travel in additional_data. */
-    private fun toAdditionalData(sessionConfig: SessionConfig): Map<String, String> =
-        buildMap<String, String> {
+    private fun toAdditionalData(sessionConfig: SessionConfig): Map<String, Any> =
+        buildMap<String, Any> {
+            putAll(sessionConfig.additionalData.orEmpty().filterValues { (it as? String)?.isBlank() != true })
             put("_flavour", flavour)
             put("sdk_version", BuildConfig.SDK_VERSION_NAME)
             appVersion?.takeIf { it.isNotBlank() }?.let { put("app_version", it) }

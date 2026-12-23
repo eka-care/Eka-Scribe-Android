@@ -37,7 +37,7 @@ EkaScribe  (com.eka.scribesdk.api.EkaScribe)
 
 The host app never directly touches audio capture, encoding, upload, or polling. The SDK handles all of it.
 
-**Version:** 4.5.0 | **Min SDK:** 24 (Android 7.0) | **Compile SDK:** 36 | **Java:** 17
+**Version:** 4.5.1 | **Min SDK:** 24 (Android 7.0) | **Compile SDK:** 36 | **Java:** 17
 
 ---
 
@@ -307,7 +307,7 @@ New sessions run on the EkaScribe Sessions API (`/voice/v1/sessions`, [docs](htt
 
 Details worth knowing:
 
-- **Create body:** up to 2 `templates` (extras are dropped), `language_hint` as ISO 639-1 codes (`en-IN` becomes `en`; `auto_detect` is kept), `patient_details` (`oid`, `name`, `age`, `gender`) and `additional_data` (`_flavour`, `sdk_version`, `app_version`, `speciality`, `section`, `visit_id`).
+- **Create body:** up to 2 `templates` (extras are dropped), `language_hint` as ISO 639-1 codes (`en-IN` becomes `en`; `auto_detect` is kept), `source` and `source_id` (the appointment when `additionalData` has an `a_id`, else the session itself), `patient_details` (`oid`, `name`, `age`, `gender`, `mobile`) and `additional_data` (`_flavour`, `sdk_version`, `app_version`, `speciality`, `section`, `visit_id`).
 - **Recovery is idempotent:** a 409 on create means an earlier attempt already created the session, and a 400 "already ended" on End Session means an earlier end succeeded. Both continue instead of failing.
 - **No full-audio upload.** The Sessions API only takes chunks, so a full-recording upload fails with a non-retryable error.
 
@@ -319,7 +319,7 @@ Details worth knowing:
 | `convertTransactionResult` | Process Template: `POST /voice/v1/sessions/{id}/process/template/{template_id}` returns 202 and a `document_id`, then `GET /voice/v1/sessions/{id}?document_id=` every 2 s (up to 60 tries) until that note finishes | `POST voice/api/v1/transaction/{id}/convert-to-template/{template_id}` |
 | `updateSessionResult` | Create/Update Document: `POST /voice/api/v1/documents` returns a pre-signed URL, then PUT the base64 text (`text/plain`) to it | `PATCH voice/api/v3/status/{id}` |
 | `getSessionAudioLink`, `downloadSessionAudio` | Get Session Audio: `GET /voice/v1/sessions/{id}/audio` returns a fresh pre-signed MP3 URL. 403 `audio_not_enabled` when full audio is off for the business; 404 while it is still being combined | Not available |
-| Templates, user configs, history | Unchanged (`voice/api/v1/template`, `voice/api/v2/config`, `voice/api/v2/transaction/history`) | Same |
+| Templates, user configs, history | Unchanged (`voice/api/v1/template`, `voice/api/v2/config/`, `voice/api/v2/transaction/history`) | Same |
 
 How a Sessions API result is shaped:
 

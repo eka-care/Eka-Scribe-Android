@@ -287,6 +287,24 @@ internal class SessionsApiFlowTest {
     }
 
     @Test
+    fun `createSession sends the caller's fields in additional_data, without blanks or SDK keys`() = runTest {
+        val api = FakeSessionsApi().apply { createResponse = createdOk(); patchResponse = patchOk() }
+        val appointment = mapOf(
+            "a_id" to "apt-1", "doctor_id" to "doc-1", "doctor_name" to "Dr Asha", "clinic_id" to "", "_flavour" to "x"
+        )
+
+        flow(api, mockk(relaxed = true)).createSession(SESSION_ID, config().copy(additionalData = appointment))
+
+        val additional = api.createBodies.single()["additional_data"].asJsonObject
+        assertEquals("apt-1", additional["a_id"].asString)
+        assertEquals("doc-1", additional["doctor_id"].asString)
+        assertEquals("Dr Asha", additional["doctor_name"].asString)
+        assertTrue("a blank value must be omitted", !additional.has("clinic_id"))
+        assertEquals("android", additional["_flavour"].asString)
+        assertEquals("v-9", additional["visit_id"].asString)
+    }
+
+    @Test
     fun `createSession fails when server returns a different session id`() = runTest {
         val api = FakeSessionsApi().apply { createResponse = createdOk("other-id"); patchResponse = patchOk() }
         val dm = mockk<DataManager>(relaxed = true)
@@ -385,6 +403,83 @@ internal class SessionsApiFlowTest {
         assertTrue(result is TransactionResult.Success)
         val additional = api.patchBodies.single()["additional_data"].asJsonObject
         assertEquals(33, additional["audio_duration"].asInt)
+    }
+
+    @Test
+    fun `createSession says where the session was started`() = runTest {
+        val api = FakeSessionsApi().apply { createResponse = createdOk(); patchResponse = patchOk() }
+        val flow = flow(api, mockk(relaxed = true))
+
+        flow.createSession(SESSION_ID, config())
+        flow.createSession(SESSION_ID, config().copy(additionalData = mapOf("a_id" to "apt-1")))
+        flow.createSession(SESSION_ID, config().copy(additionalData = mapOf("a_id" to " ")))
+
+        assertEquals(
+            listOf("scribe" to SESSION_ID, "emr" to "apt-1", "scribe" to SESSION_ID),
+            api.createBodies.map { it["source"].asString to it["source_id"].asString }
+        )
+    }
+
+    @Test
+    fun `the patient's mobile is sent as a number, and left out when it isn't one`() = runTest {
+        val api = FakeSessionsApi().apply { createResponse = createdOk(); patchResponse = patchOk() }
+        val flow = flow(api, mockk(relaxed = true))
+
+        listOf("+91 98765-43210", "98XXXXXX10", "", "0", null).forEach { mobile ->
+            flow.createSession(SESSION_ID, config().copy(patientDetails = PatientDetail(name = "Asha", mobile = mobile)))
+        }
+
+        val sent = api.createBodies.map { it["patient_details"].asJsonObject["mobile"] }
+        assertTrue(sent.first().asJsonPrimitive.isNumber)
+        assertEquals(919876543210L, sent.first().asLong)
+        assertEquals(listOf(null, null, null, null), sent.drop(1))
+    }
+
+    @Test
+    fun `lists and booleans in additional_data keep their type after a restart`() = runTest {
+        val api = FakeSessionsApi().apply {
+            endResponse = netSuccess(EndSessionResponse(SESSION_ID, "processing", null, 1, null), code = 202)
+            patchResponse = patchOk()
+        }
+        val saved = """{"mode":"consultation","model_type":"pro","additional_data":""" +
+            """{"model_training_consent":false,"input_languages":[{"id":"hi","name":"Hindi"}]}}"""
+        val dm = mockk<DataManager>(relaxed = true)
+        coEvery { dm.getSession(SESSION_ID) } returns sessionsEntity(TransactionStage.COMMIT).copy(sessionMetadata = saved)
+        coEvery { dm.getAllChunks(SESSION_ID) } returns listOf(uploadedChunk(0).copy(durationMs = 5_000L))
+
+        flow(api, dm).endSession(SESSION_ID)
+
+        val sent = api.patchBodies.single()["additional_data"].asJsonObject
+        assertFalse(sent["model_training_consent"].asBoolean)
+        assertEquals("""[{"id":"hi","name":"Hindi"}]""", sent["input_languages"].toString())
+    }
+
+    /** The server replaces additional_data on a PATCH: whatever is left out is erased there. */
+    @Test
+    fun `the PATCHes that touch additional_data keep what create sent`() = runTest {
+        val api = FakeSessionsApi().apply {
+            endResponse = netSuccess(EndSessionResponse(SESSION_ID, "processing", null, 1, null), code = 202)
+            patchResponse = patchOk()
+        }
+        val saved = """{"mode":"consultation","model_type":"pro","speciality":"ent","patient_details":{"visit_id":"v-1"},""" +
+            """"additional_data":{"a_id":"apt-1","doctor_id":"doc-1"}}"""
+        val dm = mockk<DataManager>(relaxed = true)
+        coEvery { dm.getSession(SESSION_ID) } returns sessionsEntity(TransactionStage.COMMIT).copy(sessionMetadata = saved)
+        coEvery { dm.getAllChunks(SESSION_ID) } returns listOf(uploadedChunk(0).copy(durationMs = 5_000L))
+        val flow = flow(api, dm)
+
+        flow.endSession(SESSION_ID)
+        flow.updatePatientDetails(SESSION_ID, PatientDetail(name = "Asha", visitId = "v-2"))
+
+        val sent = api.patchBodies.map { it["additional_data"].asJsonObject }
+        assertEquals(listOf("v-1", "v-2"), sent.map { it["visit_id"].asString })
+        sent.forEach {
+            assertEquals("apt-1", it["a_id"].asString)
+            assertEquals("doc-1", it["doctor_id"].asString)
+            assertEquals("ent", it["speciality"].asString)
+            assertEquals("android", it["_flavour"].asString)
+            assertEquals(5, it["audio_duration"].asInt)
+        }
     }
 
     @Test
@@ -550,6 +645,34 @@ internal class SessionsApiFlowTest {
 
         assertEquals(1, api.endBodies.size)
         coVerify { dm.updateUploadStage(SESSION_ID, TransactionStage.ANALYZING.name) }
+    }
+
+    @Test
+    fun `a create that runs later sends the additional data saved with the session`() = runTest {
+        // The create fails here so the recovery stops after it; only the body it sent matters
+        val api = FakeSessionsApi().apply { createResponse = netServerError("down", 500) }
+        val dm = mockk<DataManager>(relaxed = true)
+        coEvery { dm.getSession(SESSION_ID) } returns sessionsEntity().copy(
+            sessionMetadata = """{"mode":"consultation","model_type":"pro","additional_data":{"a_id":"apt-1","doctor_id":"doc-1"}}"""
+        )
+        val manager = TransactionManager(
+            apiService = mockk<ScribeApiService>(),
+            dataManager = dm,
+            chunkUploader = mockk<ChunkUploader>(relaxed = true),
+            bucketName = "bucket",
+            maxUploadRetries = 2,
+            pollMaxRetries = 1,
+            pollDelayMs = 0L,
+            logger = NoOpLogger(),
+            sessionsApiFlow = flow(api, dm),
+            useSessionsApi = true
+        )
+
+        manager.checkAndProgress(SESSION_ID)
+
+        val additional = api.createBodies.first()["additional_data"].asJsonObject
+        assertEquals("apt-1", additional["a_id"].asString)
+        assertEquals("doc-1", additional["doctor_id"].asString)
     }
 
     // ---- pollResult ----
