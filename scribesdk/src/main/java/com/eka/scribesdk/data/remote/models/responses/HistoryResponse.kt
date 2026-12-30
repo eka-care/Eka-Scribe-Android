@@ -3,6 +3,7 @@ package com.eka.scribesdk.data.remote.models.responses
 import androidx.annotation.Keep
 import com.eka.scribesdk.api.models.ScribeHistoryItem
 import com.eka.scribesdk.api.models.ScribePatientInfo
+import com.google.gson.JsonElement
 import com.google.gson.annotations.SerializedName
 
 @Keep
@@ -34,7 +35,10 @@ internal data class HistoryItem(
     @SerializedName("version")
     var version: String?,
     @SerializedName("patient_details")
-    var patientDetails: PatientDetailsInfo?
+    var patientDetails: PatientDetailsInfo?,
+    /** Free-form, each client puts its own keys in it. Read key by key, so an odd value can't fail the whole list. */
+    @SerializedName("additional_data")
+    var additionalData: JsonElement? = null,
 )
 
 @Keep
@@ -51,6 +55,11 @@ internal data class PatientDetailsInfo(
     @SerializedName("visit_id")
     var visitId: String? = null,
 )
+
+/** A non-blank value of [HistoryItem.additionalData]; null when missing or not a plain value. */
+private fun HistoryItem.additional(key: String): String? =
+    additionalData?.takeIf { it.isJsonObject }?.asJsonObject?.get(key)
+        ?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.isNotEmpty() }
 
 internal fun HistoryItem.toScribeHistoryItem(): ScribeHistoryItem {
     return ScribeHistoryItem(
@@ -73,5 +82,9 @@ internal fun HistoryItem.toScribeHistoryItem(): ScribeHistoryItem {
                 visitId = it.visitId,
             )
         },
+        audioDurationSec = additional("audio_duration")?.toDoubleOrNull()?.toLong()?.takeIf { it > 0 },
+        doctorId = additional("doctor_id"),
+        clinicId = additional("clinic_id"),
+        appointmentId = additional("a_id"),
     )
 }

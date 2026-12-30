@@ -15,6 +15,9 @@ data class UserConfigs(
     val selectedUserPreferences: SelectedUserPreferences,
     @SerializedName("modelConfigs")
     val modelConfigs: ModelConfigs,
+    /** Whether the user lets their sessions train the model; null when the server doesn't say. */
+    @SerializedName("modelTrainingConsent")
+    val modelTrainingConsent: Boolean? = null,
 )
 
 @Keep

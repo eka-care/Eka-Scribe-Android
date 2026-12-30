@@ -212,5 +212,6 @@ internal fun GetConfigResponse.Data.toUserConfigs(): UserConfigs {
             modelTypes = MODEL_TYPES,
             maxSelection = 1
         ),
+        modelTrainingConsent = this.settings?.modelTrainingConsent?.value,
     )
 }

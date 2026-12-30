@@ -28,6 +28,20 @@ class SessionDetailsParserTest {
     }
 
     @Test
+    fun `reads the appointment, doctor and clinic, blank or odd ones as null`() {
+        fun details(additional: String) =
+            JsonParser.parseString("""{"data":{"additional_data":$additional}}""").asJsonObject.toSessionDetails("s-1")
+
+        val full = details("""{"a_id":"apt-1","doctor_id":"doc-1","clinic_id":"c-1","audio_duration":5}""")
+        assertEquals(listOf("apt-1", "doc-1", "c-1"), listOf(full.appointmentId, full.doctorId, full.clinicId))
+
+        listOf("""{"a_id":"","doctor_id":null,"clinic_id":{"id":"c-1"}}""", "null", "\"none\"").forEach {
+            val none = details(it)
+            assertEquals(listOf(null, null, null), listOf(none.appointmentId, none.doctorId, none.clinicId))
+        }
+    }
+
+    @Test
     fun `empty patient and no context give empty details`() {
         val json = JsonParser.parseString("""{"data":{"patient_details":{}}}""").asJsonObject
 

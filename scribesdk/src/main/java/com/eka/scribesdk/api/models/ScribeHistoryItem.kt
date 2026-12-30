@@ -27,6 +27,18 @@ data class ScribeHistoryItem(
     val version: String?,
     @SerializedName("patientDetails")
     val patientDetails: ScribePatientInfo?,
+    /** Length of the recording in seconds; null when the server doesn't have it. */
+    @SerializedName("audioDurationSec")
+    val audioDurationSec: Long? = null,
+    /** Doctor the session was recorded for; null when none was set. */
+    @SerializedName("doctorId")
+    val doctorId: String? = null,
+    /** Clinic the session was recorded in; null when none was set. */
+    @SerializedName("clinicId")
+    val clinicId: String? = null,
+    /** Appointment the session was recorded for; null when there was none. */
+    @SerializedName("appointmentId")
+    val appointmentId: String? = null,
 )
 
 @Keep

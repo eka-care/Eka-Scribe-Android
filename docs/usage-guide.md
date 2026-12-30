@@ -66,11 +66,11 @@ dependencyResolutionManagement {
 
 ```kotlin
 dependencies {
-    implementation("com.github.eka-care:Eka-Scribe-Android:4.5.0")
+    implementation("com.github.eka-care:Eka-Scribe-Android:4.5.1")
 }
 ```
 
-Replace `4.5.0` with the latest release tag from [GitHub releases](https://github.com/eka-care/Eka-Scribe-Android/releases).
+Replace `4.5.1` with the latest release tag from [GitHub releases](https://github.com/eka-care/Eka-Scribe-Android/releases).
 
 ---
 
@@ -518,6 +518,7 @@ CoroutineHelper.startSession(
 | `patientDetails` | `PatientDetail?` | `null` | Optional patient context for the AI model |
 | `section` | `String?` | `null` | Medical section filter |
 | `speciality` | `String?` | `null` | Clinical speciality filter |
+| `additionalData` | `Map<String, Any>?` | `null` | Extra `additional_data` fields, e.g. the appointment: `a_id`, `doctor_id`, `doctor_name`, `clinic_id` (Sessions API only) |
 
 ### OutputTemplate
 
@@ -536,6 +537,7 @@ CoroutineHelper.startSession(
 | `name` | `String?` | Patient name |
 | `patientId` | `String?` | External patient ID |
 | `visitId` | `String?` | Visit / encounter ID |
+| `mobile` | `String?` | Mobile number; only its digits are sent (Sessions API only) |
 
 ### EkaScribeConfig
 
@@ -948,7 +950,7 @@ lifecycleScope.launch {
 }
 ```
 
-`ScribeHistoryItem` key fields: `txnId`, `uuid`, `createdAt`, `mode`, `flavour`, `processingStatus`, `userStatus`, `patientDetails`
+`ScribeHistoryItem` key fields: `txnId`, `uuid`, `createdAt`, `mode`, `flavour`, `processingStatus`, `userStatus`, `patientDetails`, `audioDurationSec`, `doctorId`, `clinicId`, `appointmentId` (the last four are null when the server doesn't have them)
 
 **Linking past sessions and attaching documents** (session context, same as the web SDK):
 

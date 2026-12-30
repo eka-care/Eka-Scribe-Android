@@ -17,10 +17,16 @@ internal data class CreateSessionRequest(
     val model: String? = null,
     @SerializedName("language_hint")
     val languageHint: List<String>? = null,
+    /** Where the session was started: `emr` (an appointment) or `scribe`, as web sends it. */
+    @SerializedName("source")
+    val source: String? = null,
+    /** The appointment's id for `emr`, this session's id for `scribe`. */
+    @SerializedName("source_id")
+    val sourceId: String? = null,
     @SerializedName("patient_details")
-    val patientDetails: Map<String, String>? = null,
+    val patientDetails: Map<String, Any>? = null,
     @SerializedName("additional_data")
-    val additionalData: Map<String, String>? = null
+    val additionalData: Map<String, Any>? = null
 )
 
 /** Body for `PATCH /voice/v1/sessions/{session_id}`. Only non-null fields are sent. */
@@ -32,10 +38,10 @@ internal data class PatchSessionRequest(
     val userStatus: String? = null,
     @SerializedName("processing_status")
     val processingStatus: String? = null,
-    /** Same keys as the create body (oid, name, age, gender). */
+    /** Same keys as the create body (oid, name, age, gender, mobile). */
     @SerializedName("patient_details")
-    val patientDetails: Map<String, String>? = null,
-    /** Merged into the session's additional_data by the server. */
+    val patientDetails: Map<String, Any>? = null,
+    /** Replaces the session's whole additional_data, so send every key that should stay. */
     @SerializedName("additional_data")
     val additionalData: Map<String, Any>? = null
 )

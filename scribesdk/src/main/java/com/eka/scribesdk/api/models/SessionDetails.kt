@@ -14,6 +14,10 @@ data class SessionDetails(
     val createdAtMs: Long? = null,
     /** The session's documents (notes, transcript, context) with their generation status. */
     val documents: List<SessionDocumentInfo> = emptyList(),
+    /** Appointment, doctor and clinic the session was recorded for; null when none was set. */
+    val appointmentId: String? = null,
+    val doctorId: String? = null,
+    val clinicId: String? = null,
 )
 
 /**

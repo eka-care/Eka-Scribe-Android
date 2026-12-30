@@ -18,7 +18,18 @@ data class SessionConfig(
     @SerializedName("section")
     val section: String? = null,
     @SerializedName("speciality")
-    val speciality: String? = null
+    val speciality: String? = null,
+    /**
+     * Extra fields for the session's `additional_data`, e.g. the appointment it is recorded for as
+     * web sends it: `a_id`, `doctor_id`, `doctor_name`, `clinic_id`. With an `a_id` the session is
+     * created with `source: emr` and that id as its `source_id`, else with `source: scribe`.
+     *
+     * Values can be strings, booleans, and lists or maps of them (a number may come back as a
+     * decimal when the session is resumed). Blank strings are left out, and the SDK's own fields
+     * win. Sessions API only.
+     */
+    @SerializedName("additionalData")
+    val additionalData: Map<String, Any>? = null
 )
 
 @Keep
@@ -42,5 +53,8 @@ data class PatientDetail(
     @SerializedName("patientId")
     val patientId: String? = null,
     @SerializedName("visitId")
-    val visitId: String? = null
+    val visitId: String? = null,
+    /** Only its digits are sent; a masked number (with letters) is left out. Sessions API only. */
+    @SerializedName("mobile")
+    val mobile: String? = null
 )
