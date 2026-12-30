@@ -36,7 +36,7 @@ internal class RecordingGuard(
     private val pause: (PauseReason) -> Unit,
     private val stop: () -> Unit,
     private val logger: Logger,
-    private val remindAfterMs: Long = 45 * MINUTE,
+    private val remindAfterMs: Long = 60 * MINUTE,
     private val pauseAfterNoAnswerMs: Long = 10 * MINUTE,
     private val maxRecordingMs: Long = 120 * MINUTE,
 ) {

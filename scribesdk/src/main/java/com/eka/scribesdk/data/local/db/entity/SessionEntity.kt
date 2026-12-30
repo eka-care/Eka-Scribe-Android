@@ -58,6 +58,10 @@ internal object ApiFlow {
     fun forNewSession(useSessionsApi: Boolean): String? = if (useSessionsApi) SESSIONS_V1 else null
 }
 
+/** Recorded by [currentOwner]. Recordings without an owner (older SDK, single-user app) are anyone's. */
+internal fun SessionEntity.belongsTo(currentOwner: String?): Boolean =
+    ownerId == null || ownerId == currentOwner
+
 internal fun SessionEntity.toScribeSession(): ScribeSession {
     val stage = try {
         UploadStage.valueOf(uploadStage)

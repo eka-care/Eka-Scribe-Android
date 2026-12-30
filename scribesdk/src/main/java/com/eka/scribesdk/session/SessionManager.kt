@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -58,10 +59,16 @@ internal class SessionManager(
     private val transactionManager: TransactionManager,
     private val chunkUploader: ChunkUploader,
     private val timeProvider: TimeProvider,
-    private val logger: Logger
+    private val logger: Logger,
+    /** Whether the phone is online now; decides if a failed End waits for the network. */
+    private val isOnline: () -> Boolean = { true }
 ) {
     companion object {
         private const val TAG = "SessionManager"
+        /** While recording offline, how often to try creating the session on the server. */
+        internal var OFFLINE_CREATE_RETRY_MS = 15_000L
+        internal const val PENDING_UPLOAD_MESSAGE =
+            "Couldn't upload now. The recording is saved and will upload when you're back online."
         private val deferredUploadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
@@ -188,6 +195,7 @@ internal class SessionManager(
                     uploadStage = TransactionStage.INIT.name,
                     folderName = folderName,
                     sessionMetadata = metadataJson,
+                    ownerId = ekaScribeConfig.ownerId(),
                     apiFlow = ApiFlow.forNewSession(ekaScribeConfig.useSessionsApi)
                 )
                 dataManager.saveSession(session)
@@ -197,7 +205,11 @@ internal class SessionManager(
                 val createLabel = SessionLifecycleEvents.createLabel(sessionsApi)
                 val initResult =
                     transactionManager.initTransaction(sessionId, sessionConfig, folderName)
-                if (initResult is TransactionResult.Error) {
+                // Sessions API, no network: record anyway. The session is created on the server
+                // (and the plan/free limit checked) once the phone is back online.
+                val offline = sessionsApi && initResult is TransactionResult.Error &&
+                    initResult.isNetworkError
+                if (initResult is TransactionResult.Error && !offline) {
                     logger.error(TAG, "Init transaction failed: ${initResult.message}")
                     emitter.emit(
                         SessionLifecycleEvents.createSession(sessionsApi, success = false),
@@ -213,14 +225,28 @@ internal class SessionManager(
                     return@withContext
                 }
 
-                // Extract folderName and bid from init response
-                val bid = (initResult as TransactionResult.Success).bid
-                emitter.emit(
-                    SessionLifecycleEvents.createSession(sessionsApi, success = true),
-                    EventType.SUCCESS,
-                    "$createLabel succeeded",
-                    mapOf("folderName" to folderName, "bid" to bid)
-                )
+                // Extract folderName and bid from init response (Sessions API has no bid)
+                val bid = (initResult as? TransactionResult.Success)?.bid ?: ""
+                if (offline) {
+                    val message = (initResult as TransactionResult.Error).message
+                    logger.warn(TAG, "No network, recording offline: $sessionId - $message")
+                    emitter.emit(
+                        SessionEventName.SESSION_STARTED_OFFLINE,
+                        EventType.INFO,
+                        "Recording offline; the session is created when back online",
+                        mapOf("error" to message)
+                    )
+                    scope.launch(Dispatchers.IO) {
+                        createWhenOnline(sessionId, sessionConfig, folderName, emitter)
+                    }
+                } else {
+                    emitter.emit(
+                        SessionLifecycleEvents.createSession(sessionsApi, success = true),
+                        EventType.SUCCESS,
+                        "$createLabel succeeded",
+                        mapOf("folderName" to folderName, "bid" to bid)
+                    )
+                }
 
                 // Start pipeline after init succeeds
                 val newPipeline = pipelineFactory.create(
@@ -373,6 +399,15 @@ internal class SessionManager(
                 // 2. Transition to PROCESSING for API calls
                 transition(SessionState.PROCESSING)
 
+                // 2b. Started offline and still not created on the server: create it first
+                val stored = dataManager.getSession(sessionId)
+                if (stored?.uploadStage == TransactionStage.INIT.name) {
+                    val config = activeSessionConfig ?: SessionConfig()
+                    val folder = stored.folderName
+                        ?: SimpleDateFormat("yyMMdd", Locale.getDefault()).format(Date())
+                    if (!createOnServer(sessionId, config, folder, emitter)) return@launch
+                }
+
                 // 3. Retry any failed uploads — block if not all uploaded
                 emitter?.emit(
                     SessionEventName.UPLOAD_RETRY_STARTED, EventType.INFO,
@@ -387,6 +422,14 @@ internal class SessionManager(
                 )
 
                 // 4. Check uploads BEFORE calling stop API to avoid server-side inconsistency
+                // Audio that can still be sent waits, also when the phone says it's online (Wi-Fi
+                // without internet, a weak signal): a note from part of the audio is worse
+                val canStillSend = !allUploaded && transactionManager.usesSessionsApi(sessionId) &&
+                    transactionManager.hasAudioToSend(sessionId)
+                if (!allUploaded && (canStillSend || !isOnline())) {
+                    pendingUpload(sessionId, emitter)
+                    return@launch
+                }
                 if (!allUploaded) {
                     logger.error(
                         TAG,
@@ -409,6 +452,10 @@ internal class SessionManager(
                 val sessionsApi = transactionManager.usesSessionsApi(sessionId)
                 val endLabel = SessionLifecycleEvents.endLabel(sessionsApi)
                 val stopResult = transactionManager.stopTransaction(sessionId)
+                if (stopResult is TransactionResult.Error && stopResult.isNetworkError) {
+                    pendingUpload(sessionId, emitter)
+                    return@launch
+                }
                 if (stopResult is TransactionResult.Error) {
                     logger.error(TAG, "Stop transaction failed: ${stopResult.message}")
                     emitter?.emit(
@@ -651,6 +698,93 @@ internal class SessionManager(
                 logger.warn(TAG, "Pipeline stop failed during destroy", e)
             }
         }
+    }
+
+    /**
+     * Creates a session that was started offline. Returns false (and fails the session or leaves
+     * it pending upload) when that didn't work.
+     */
+    private suspend fun createOnServer(
+        sessionId: String,
+        config: SessionConfig,
+        folderName: String,
+        emitter: SessionEventEmitter?
+    ): Boolean {
+        val sessionsApi = transactionManager.usesSessionsApi(sessionId)
+        val createLabel = SessionLifecycleEvents.createLabel(sessionsApi)
+        val result = transactionManager.initTransaction(sessionId, config, folderName)
+        if (result is TransactionResult.Error && (result.isNetworkError || result.isRetryable)) {
+            pendingUpload(sessionId, emitter)
+            return false
+        }
+        if (result is TransactionResult.Error) {
+            // The server refused it, e.g. no plan or free sessions left: keep its message
+            logger.error(TAG, "Create after offline start failed: ${result.message}")
+            emitter?.emit(
+                SessionLifecycleEvents.createSession(sessionsApi, success = false),
+                EventType.ERROR,
+                "$createLabel failed: ${result.message}",
+                mapOf("error" to result.message, "offlineStart" to "true")
+            )
+            handleTransactionError(sessionId, ErrorCode.INIT_TRANSACTION_FAILED, result.message)
+            return false
+        }
+        emitter?.emit(
+            SessionLifecycleEvents.createSession(sessionsApi, success = true),
+            EventType.SUCCESS,
+            "$createLabel succeeded",
+            mapOf("folderName" to folderName, "offlineStart" to "true")
+        )
+        return true
+    }
+
+    /**
+     * While an offline-started session records, create it on the server as soon as the network
+     * is back so its audio uploads during the visit. stop() creates it too if this didn't.
+     */
+    private suspend fun createWhenOnline(
+        sessionId: String,
+        config: SessionConfig,
+        folderName: String,
+        emitter: SessionEventEmitter
+    ) {
+        while (true) {
+            delay(OFFLINE_CREATE_RETRY_MS)
+            val state = _stateFlow.value
+            if (activeSessionId != sessionId ||
+                (state != SessionState.RECORDING && state != SessionState.PAUSED)
+            ) return
+            if (dataManager.getSession(sessionId)?.uploadStage != TransactionStage.INIT.name) return
+            if (!isOnline()) continue
+            val result = transactionManager.initTransaction(sessionId, config, folderName)
+            when {
+                result is TransactionResult.Success -> {
+                    logger.info(TAG, "Back online, session created: $sessionId")
+                    emitter.emit(
+                        SessionLifecycleEvents.createSession(transactionManager.usesSessionsApi(sessionId), success = true),
+                        EventType.SUCCESS,
+                        "Session created after offline start",
+                        mapOf("folderName" to folderName, "offlineStart" to "true")
+                    )
+                    // Chunks recorded while offline
+                    transactionManager.retryFailedUploads(sessionId)
+                    return
+                }
+                // Refused by the server: stop() reports it when the doctor ends the visit
+                result is TransactionResult.Error && !result.isNetworkError && !result.isRetryable -> return
+            }
+        }
+    }
+
+    /** Ended without internet: keep everything on the phone and report it as pending upload. */
+    private fun pendingUpload(sessionId: String, emitter: SessionEventEmitter?) {
+        logger.warn(TAG, "No network, session pending upload: $sessionId")
+        emitter?.emit(
+            SessionEventName.SESSION_PENDING_UPLOAD, EventType.INFO,
+            "Recording saved; uploads when back online",
+            mapOf("errorCode" to ErrorCode.PENDING_UPLOAD.name)
+        )
+        handleTransactionError(sessionId, ErrorCode.PENDING_UPLOAD, PENDING_UPLOAD_MESSAGE)
     }
 
     private fun handleTransactionError(sessionId: String, errorCode: ErrorCode, message: String) {

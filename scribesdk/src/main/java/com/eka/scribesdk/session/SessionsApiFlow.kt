@@ -7,6 +7,7 @@ import com.eka.scribesdk.api.models.SessionConfig
 import com.eka.scribesdk.api.models.SessionEvent
 import com.eka.scribesdk.api.models.SessionEventName
 import com.eka.scribesdk.common.logging.Logger
+import com.eka.scribesdk.common.util.isTemporaryError
 import com.eka.scribesdk.data.DataManager
 import com.eka.scribesdk.data.local.db.entity.TransactionStage
 import com.eka.scribesdk.data.remote.models.requests.CreateSessionRequest
@@ -119,18 +120,19 @@ internal class SessionsApiFlow(
                 } else {
                     val message = response.body.readableMessage("Create session failed")
                     logger.error(TAG, "Create session server error ${response.code}: $sessionId - $message")
-                    return TransactionResult.Error(message)
+                    return TransactionResult.Error(message, isRetryable = isTemporaryError(response.code))
                 }
             }
 
             is NetworkResponse.NetworkError -> {
                 logger.error(TAG, "Create session network error: $sessionId", response.error)
-                return TransactionResult.Error("Network error: ${response.error.message}")
+                return TransactionResult.Error("Network error: ${response.error.message}", isNetworkError = true)
             }
 
             is NetworkResponse.UnknownError -> {
+                // Not a reply from our server (e.g. a Wi-Fi login page): it refused nothing
                 logger.error(TAG, "Create session unknown error: $sessionId", response.error)
-                return TransactionResult.Error("Unknown error: ${response.error.message}")
+                return TransactionResult.Error("Unknown error: ${response.error.message}", isRetryable = true)
             }
         }
 
@@ -244,7 +246,7 @@ internal class SessionsApiFlow(
 
             is NetworkResponse.NetworkError -> {
                 logger.error(TAG, "End session network error: $sessionId", response.error)
-                TransactionResult.Error("Network error: ${response.error.message}")
+                TransactionResult.Error("Network error: ${response.error.message}", isNetworkError = true)
             }
 
             is NetworkResponse.UnknownError -> {
@@ -283,6 +285,8 @@ internal class SessionsApiFlow(
 
             is SessionFetchState.Error -> {
                 logger.error(TAG, "Result fetch failed: $sessionId - ${state.message}")
+                // The server failed the session (or refused the id): final, unlike a network error
+                if (!state.retryable) dataManager.updateUploadStage(sessionId, TransactionStage.FAILURE.name)
                 TransactionPollResult.Failed(state.message)
             }
 
@@ -405,7 +409,7 @@ internal class SessionsApiFlow(
 
             is NetworkResponse.NetworkError -> {
                 logger.error(TAG, "Patch session network error: $sessionId", response.error)
-                TransactionResult.Error("Network error: ${response.error.message}")
+                TransactionResult.Error("Network error: ${response.error.message}", isNetworkError = true)
             }
 
             is NetworkResponse.UnknownError -> {

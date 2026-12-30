@@ -549,6 +549,7 @@ CoroutineHelper.startSession(
 | `debugMode` | `Boolean` | `false` | Enable detailed SDK logging |
 | `networkConfig` | `NetworkConfig` | — | **Required.** Network and auth configuration |
 | `useSessionsApi` | `Boolean` | `false` | Create new sessions on the EkaScribe Sessions API (`/voice/v1/sessions`) instead of the legacy transaction APIs + S3 |
+| `ownerId` | `() -> String?` | `{ null }` | Id of the user signed in to your app now. A recording kept on the phone is only listed for, and sent by, the user who made it. Leave it out for a single-user app |
 
 > New sessions use the Sessions API only when `useSessionsApi = true`; sessions already started keep the backend they were created on. See [getting-started.md § 8](getting-started.md#8-server-protocol-sessions-api) for what each backend calls.
 
@@ -1211,7 +1212,7 @@ CoroutineHelper.retrySession(
 );
 ```
 
-> Use `forceCommit = true` when the network was flaky and some chunks failed to upload, but you want to proceed with whatever audio was successfully captured.
+> Use `forceCommit = true` when the network was flaky and some chunks failed to upload, but you want to proceed with whatever audio was successfully captured. On the Sessions API only audio that can never be sent (refused by the server, or its file is gone) is left out. If the rest can still be sent, the result is an error with `isRetryable = true` and the session is not ended: call it again when the network is better.
 
 ---
 
@@ -1301,7 +1302,7 @@ Kotlin data classes with default values require **all parameters** to be passed 
 
 | Class | Total params | Required | Optional (have defaults in Kotlin) |
 |---|---|---|---|
-| `EkaScribeConfig` | 6 | 2 (`clientId`, `networkConfig`) | 4 (`flavour`, `enableAnalyser`, `debugMode`, `useSessionsApi`) |
+| `EkaScribeConfig` | 8 | 2 (`clientId`, `networkConfig`) | 6 (`flavour`, `enableAnalyser`, `debugMode`, `useSessionsApi`, `environment`, `ownerId`) |
 | `NetworkConfig` | 8 | all 8 | none |
 | `SessionConfig` | 7 | 0 (all have defaults) | 7 |
 | `OutputTemplate` | 3 | 1 (`templateId`) | 2 (`templateType`, `templateName`) |

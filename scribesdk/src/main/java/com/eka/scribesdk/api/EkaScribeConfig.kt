@@ -13,6 +13,9 @@ import com.eka.scribesdk.encoder.AudioFormat
  *        instead of the transaction APIs + S3 upload. Sessions already started keep their own flow.
  * @param environment scribe backend to call (default [ScribeEnvironment.PROD]). Must match the
  *        environment the host app's auth token comes from.
+ * @param ownerId id of the user signed in to the host app now (null when signed out). A recording
+ *        belongs to the user who started it: it is only listed for them and only sent while they
+ *        are signed in. Leave it out if the app has a single user.
  **/
 data class EkaScribeConfig(
     val clientId: String,
@@ -22,6 +25,7 @@ data class EkaScribeConfig(
     val networkConfig: NetworkConfig,
     val useSessionsApi: Boolean = false,
     val environment: ScribeEnvironment = ScribeEnvironment.PROD,
+    val ownerId: () -> String? = { null },
 ) {
     companion object {
         internal const val SAMPLE_RATE = 16000
