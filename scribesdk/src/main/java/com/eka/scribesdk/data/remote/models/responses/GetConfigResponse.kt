@@ -11,6 +11,7 @@ import com.eka.scribesdk.api.models.SelectedUserPreferences
 import com.eka.scribesdk.api.models.SupportedLanguage
 import com.eka.scribesdk.api.models.SupportedLanguagesConfig
 import com.eka.scribesdk.api.models.UserConfigs
+import com.google.gson.JsonElement
 import com.google.gson.annotations.SerializedName
 
 @Keep
@@ -39,6 +40,9 @@ internal data class GetConfigResponse(
         var header: PrintSection? = null,
         @SerializedName("footer")
         var footer: PrintSection? = null,
+        /** The doctor's Ask AI trial: `{started_at, ends_at}`, null when never started. */
+        @SerializedName("ask_ai_trial")
+        var askAiTrial: JsonElement? = null
     ) {
         @Keep
         data class PrintSection(

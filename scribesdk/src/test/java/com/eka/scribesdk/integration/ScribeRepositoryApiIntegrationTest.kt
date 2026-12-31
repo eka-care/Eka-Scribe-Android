@@ -481,6 +481,9 @@ internal class ScribeRepositoryApiIntegrationTest {
     }
 
     private class FakeNewApiService : ScribeApiService {
+        override suspend fun startAskAiTrial(request: com.google.gson.JsonObject) = error("not used")
+        override suspend fun getTokenUsage() = error("not used")
+
         var convertResponse: NetworkResponse<TemplateConversionResponse, TemplateConversionResponse> =
             NetworkResponse.NetworkError(IOException("Not configured"))
         var updateSessionResponse: NetworkResponse<UpdateSessionResponse, UpdateSessionResponse> =
