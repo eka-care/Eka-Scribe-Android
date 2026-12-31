@@ -66,7 +66,9 @@ internal data class SessionsApiError(
     @SerializedName("code")
     val code: String?,
     @SerializedName("message")
-    val message: String?
+    val message: String?,
+    @SerializedName("details")
+    val details: JsonElement? = null
 )
 
 internal fun SessionsErrorResponse?.readableMessage(fallback: String): String =
@@ -136,6 +138,9 @@ internal data class DocumentEnvelopeResponse(
         val publish: JsonObject? = null,
         /** What the note was filed as on publish (e.g. `prescription`); fixed after the first publish. */
         @SerializedName("publish_document_type")
-        val publishDocumentType: String? = null
+        val publishDocumentType: String? = null,
+        /** Why a document with status `failure` wasn't generated. */
+        @SerializedName("errors")
+        val errors: List<JsonObject?>? = null
     )
 }

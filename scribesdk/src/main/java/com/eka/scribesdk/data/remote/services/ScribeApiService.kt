@@ -90,6 +90,14 @@ internal interface ScribeApiService {
         @Body request: UpdateUserConfigRequest
     ): NetworkResponse<UpdateUserConfigResponse, UpdateUserConfigResponse>
 
+    /** Starts the doctor's one Ask AI trial: `{request_type: "user", data: {start_ask_ai_trial: true}}`. */
+    @PUT("voice/api/v2/config/")
+    suspend fun startAskAiTrial(@Body request: JsonObject): NetworkResponse<JsonObject, JsonObject>
+
+    /** Today's AI note allowance: `{status, data: {plan, used_tokens, limit_tokens, ...}}`. */
+    @GET("voice/api/v2/config/token-usage")
+    suspend fun getTokenUsage(): NetworkResponse<JsonObject, JsonObject>
+
     @GET("voice/api/v2/transaction/history")
     suspend fun getHistory(
         @QueryMap queries: Map<String, String>

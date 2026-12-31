@@ -5,9 +5,12 @@ import com.eka.scribesdk.data.remote.models.responses.DocumentRef
 import com.eka.scribesdk.data.remote.models.responses.GetSessionResponse
 import com.eka.scribesdk.data.remote.models.responses.SessionsErrorResponse
 import com.eka.scribesdk.data.remote.models.responses.documentRefs
+import com.eka.scribesdk.api.models.ScribePlanException
+import com.eka.scribesdk.data.remote.models.responses.planException
 import com.eka.scribesdk.data.remote.models.responses.readableMessage
 import com.eka.scribesdk.data.remote.services.SessionsApiService
 import com.haroldadmin.cnradapter.NetworkResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /**
@@ -37,7 +40,7 @@ internal class SessionsTemplateProcessor(
     suspend fun process(sessionId: String, templateId: String): Result<Boolean> {
         val documentId = when (val response = apiService.processTemplate(sessionId, templateId)) {
             is NetworkResponse.Success -> response.body.documentId
-            is NetworkResponse.ServerError -> return failure(
+            is NetworkResponse.ServerError -> return response.body.planException()?.let { Result.failure(it) } ?: failure(
                 response.body.readableMessage("Process template failed (HTTP ${response.code})")
             )
 
@@ -58,11 +61,21 @@ internal class SessionsTemplateProcessor(
             }
             when (val state = response.documentState(templateId, documentId)) {
                 DocumentState.Ready -> return Result.success(true)
-                is DocumentState.Failed -> return failure(state.message)
+                is DocumentState.Failed ->
+                    return refusalOf(documentId)?.let { Result.failure(it) } ?: failure(state.message)
                 DocumentState.Pending -> Unit
             }
         }
         return failure("Template generation timed out")
+    }
+
+    /** The session result doesn't say why a note failed; the document itself does. */
+    private suspend fun refusalOf(documentId: String?): ScribePlanException? = try {
+        (documentId?.let { apiService.getDocument(it) } as? NetworkResponse.Success)?.body?.data?.errors.planException()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
     }
 
     private fun NetworkResponse<GetSessionResponse, SessionsErrorResponse>.documentState(

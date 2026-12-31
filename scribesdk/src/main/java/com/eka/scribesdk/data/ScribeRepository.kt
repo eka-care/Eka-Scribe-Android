@@ -1,6 +1,11 @@
 package com.eka.scribesdk.data
 
+import com.eka.scribesdk.api.models.AskAiTrial
 import com.eka.scribesdk.api.models.DoctorSuggestion
+import com.eka.scribesdk.api.models.TokenUsage
+import com.eka.scribesdk.data.remote.models.responses.planExceptionOf
+import com.eka.scribesdk.data.remote.models.responses.toAskAiTrial
+import com.eka.scribesdk.data.remote.models.responses.toTokenUsage
 import com.eka.scribesdk.api.models.PublishStatus
 import com.eka.scribesdk.api.models.ScribeHistoryItem
 import com.eka.scribesdk.api.models.SelectedUserPreferences
@@ -260,6 +265,34 @@ internal class ScribeRepository(
         }
     }
 
+    /** The doctor's Ask AI trial; null when it was never started. */
+    suspend fun getAskAiTrial(): Result<AskAiTrial?> = planCall { apiService.getUserConfig() }
+        .mapCatching { body -> (body.data ?: throw Exception("Error fetching config")).askAiTrial.toAskAiTrial() }
+
+    suspend fun startAskAiTrial(): Result<Unit> = planCall {
+        apiService.startAskAiTrial(JsonObject().apply {
+            addProperty("request_type", "user")
+            add("data", JsonObject().apply { addProperty("start_ask_ai_trial", true) })
+        })
+    }.map { }
+
+    suspend fun getTokenUsage(): Result<TokenUsage> = planCall { apiService.getTokenUsage() }
+        .mapCatching { it.get("data").toTokenUsage() ?: throw Exception("Error reading today's usage") }
+
+    private suspend fun <T : Any> planCall(call: suspend () -> NetworkResponse<T, *>): Result<T> = try {
+        when (val response = call()) {
+            is NetworkResponse.Success -> Result.success(response.body)
+            is NetworkResponse.ServerError ->
+                Result.failure(planExceptionOf(response.body as? JsonObject) ?: Exception("Plan request failed: HTTP ${response.code}"))
+            is NetworkResponse.NetworkError -> Result.failure(response.error)
+            is NetworkResponse.UnknownError -> Result.failure(response.error)
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
     suspend fun updateUserConfigs(
         selectedUserPreferences: SelectedUserPreferences
     ): Result<Boolean> {
@@ -425,6 +458,7 @@ internal class ScribeRepository(
         templateId: String,
         documentId: String?,
         onState: ((JsonObject) -> Unit)? = null,
+        onTokenUsage: ((TokenUsage) -> Unit)? = null,
     ): Result<JsonObject> = withContext(Dispatchers.IO) {
         val client = agentStreamClient
             ?: return@withContext Result.failure(UnsupportedOperationException("The note agent needs the Sessions API"))
@@ -447,7 +481,9 @@ internal class ScribeRepository(
             }
             response.use { res ->
                 if (!res.isSuccessful) {
-                    val detail = runCatching { res.body?.string()?.take(300) }.getOrNull().orEmpty()
+                    val error = runCatching { res.body?.string() }.getOrNull().orEmpty()
+                    planExceptionOf(error)?.let { return@withContext Result.failure(it) }
+                    val detail = error.take(300)
                     return@withContext Result.failure(Exception("Note agent failed: HTTP ${res.code} $detail".trim()))
                 }
                 val source = res.body?.source() ?: return@withContext Result.failure(Exception("Note agent sent no body"))
@@ -463,6 +499,10 @@ internal class ScribeRepository(
                         }
                         "STATE_DELTA" -> ev.get("delta")?.takeIf { it.isJsonArray }?.let {
                             state = JsonPatch.apply(state, it.asJsonArray); onState?.invoke(state)
+                        }
+                        // Sent just before RUN_FINISHED, with this run already counted
+                        "CUSTOM" -> if (ev.get("name")?.takeIf { it.isJsonPrimitive }?.asString == "token_usage") {
+                            ev.get("value").toTokenUsage()?.let { onTokenUsage?.invoke(it) }
                         }
                         "RUN_FINISHED" -> finished = true
                         "RUN_ERROR" -> return Result.failure(

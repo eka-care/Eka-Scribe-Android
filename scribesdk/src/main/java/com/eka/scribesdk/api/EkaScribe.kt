@@ -12,7 +12,10 @@ import com.eka.scribesdk.analyser.AnalyserState
 import com.eka.scribesdk.analyser.ModelDownloader
 import com.eka.scribesdk.api.models.PatientDetail
 import com.eka.scribesdk.api.models.PublishState
+import com.eka.scribesdk.api.models.AskAiTrial
 import com.eka.scribesdk.api.models.DoctorSuggestion
+import com.eka.scribesdk.api.models.ScribePlanException
+import com.eka.scribesdk.api.models.TokenUsage
 import com.eka.scribesdk.api.models.PublishStatus
 import com.eka.scribesdk.api.models.SessionAttachment
 import com.eka.scribesdk.api.models.SessionDetails
@@ -817,6 +820,26 @@ object EkaScribe {
         requireRepository().updateUserConfigs(selectedUserPreferences)
     }
 
+    // ---- Plan limits ----
+
+    /**
+     * Today's AI note allowance (`GET voice/api/v2/config/token-usage`). Fails with
+     * [ScribePlanException] ([ScribePlanException.Reason.BLOCKED]) when the seat has no EkaScribe.
+     */
+    suspend fun getTokenUsage(): Result<TokenUsage> = withContext(Dispatchers.IO) {
+        requireRepository().getTokenUsage()
+    }
+
+    /** The doctor's one Ask AI trial; null when it was never started. */
+    suspend fun getAskAiTrial(): Result<AskAiTrial?> = withContext(Dispatchers.IO) {
+        requireRepository().getAskAiTrial()
+    }
+
+    /** Starts the Ask AI trial. It starts only once per doctor; read the dates with [getAskAiTrial]. */
+    suspend fun startAskAiTrial(): Result<Unit> = withContext(Dispatchers.IO) {
+        requireRepository().startAskAiTrial()
+    }
+
     // ---- History API ----
 
     /**
@@ -984,6 +1007,7 @@ object EkaScribe {
      * `POST voice/v1/scribe/agent/runs/{template_id}?document_id=` (Sessions API sessions). Returns
      * the run's final state as JSON; its `sections` (web's Section shape) are the note. The caller
      * saves it (markdown and TipTap), as web does. [documentId] is the note to (re)generate.
+     * Fails with [ScribePlanException] when today's allowance is used up or the seat is blocked.
      */
     suspend fun runNoteAgent(
         sessionId: String,
@@ -991,8 +1015,14 @@ object EkaScribe {
         documentId: String?,
         /** The run's state (JSON) after each event, while it writes: draw the sections as they come. */
         onProgress: ((String) -> Unit)? = null,
+        /** Today's allowance with this run counted, sent at the end of a run. */
+        onTokenUsage: ((TokenUsage) -> Unit)? = null,
     ): Result<String> = withContext(Dispatchers.IO) {
-        requireRepository().runNoteAgent(sessionId, templateId, documentId, onProgress?.let { cb -> { state -> cb(state.toString()) } })
+        requireRepository().runNoteAgent(
+            sessionId, templateId, documentId,
+            onState = onProgress?.let { cb -> { state -> cb(state.toString()) } },
+            onTokenUsage = onTokenUsage,
+        )
             .map { it.toString() }
     }
 

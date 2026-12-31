@@ -689,6 +689,9 @@ internal class ScribeSessionIntegrationTest {
     }
 
     internal class FakeApiService : ScribeApiService {
+        override suspend fun startAskAiTrial(request: com.google.gson.JsonObject) = error("not used")
+        override suspend fun getTokenUsage() = error("not used")
+
         var initResponse: NetworkResponse<InitTransactionResponse, InitTransactionResponse> =
             NetworkResponse.NetworkError(IOException("Not configured"))
         var stopResponse: NetworkResponse<StopTransactionResponse, StopTransactionResponse> =

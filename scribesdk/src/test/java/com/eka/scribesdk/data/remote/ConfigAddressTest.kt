@@ -13,8 +13,8 @@ class ConfigAddressTest {
     fun `the config address keeps its last slash`() {
         val addresses = ScribeApiService::class.java.methods
             .mapNotNull { it.getAnnotation(GET::class.java)?.value ?: it.getAnnotation(PUT::class.java)?.value }
-            .filter { "/config" in it }
+            .filter { "/config" in it && "token-usage" !in it }
 
-        assertEquals(List(3) { "voice/api/v2/config/" }, addresses)
+        assertEquals(List(4) { "voice/api/v2/config/" }, addresses)
     }
 }
